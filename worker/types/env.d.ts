@@ -23,6 +23,7 @@ declare namespace Cloudflare {
 		GOOGLE_CLIENT_SECRET: string;
 		GITHUB_CLIENT_ID: string;
 		GITHUB_CLIENT_SECRET: string;
+		MINIMAX_API_KEY?: string;
 		OPENROUTER_API_KEY: string;
 		PLATFORM_MODEL_PROVIDERS: string;
 		SANDBOX_SERVICE_API_KEY: string;

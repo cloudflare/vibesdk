@@ -30,6 +30,7 @@
 #GOOGLE_AI_STUDIO_API_KEY=""
 #OPENROUTER_API_KEY="default" 
 #GROQ_API_KEY="default" 
+#MINIMAX_API_KEY=""
  
 # Stuff for Oauths:
 #GOOGLE_CLIENT_SECRET=""

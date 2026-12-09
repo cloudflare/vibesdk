@@ -455,6 +455,14 @@ export async function getConfigurationForModel(
                     baseURL: 'https://api.anthropic.com/v1/',
                     apiKey: env.ANTHROPIC_API_KEY,
                 };
+            case 'minimax': {
+                const userKey = runtimeOverrides?.userApiKeys?.minimax;
+                const apiKey = userKey && isValidApiKey(userKey) ? userKey : env.MINIMAX_API_KEY;
+                if (!apiKey || !isValidApiKey(apiKey)) {
+                    throw new Error('A MiniMax API key is required for direct inference');
+                }
+                return { baseURL: 'https://api.minimax.io/v1', apiKey };
+            }
             default:
                 providerForcedOverride = modelConfig.provider as AIGatewayProviders;
                 break;
@@ -761,6 +769,13 @@ export async function infer<OutputSchema extends z.ZodObject>({
         // Remove [*.] from model name
         modelName = modelName.replace(/\[.*?\]/, '');
 
+        const directMiniMax = modelConfig.directOverride && modelConfig.provider === 'minimax';
+        const miniMaxM4 = directMiniMax && modelName === AIModels.MINIMAX_M4;
+        let requestEffort = modelConfig.nonReasoning ? undefined : reasoning_effort;
+        if (directMiniMax) {
+            requestEffort = miniMaxM4 ? (reasoning_effort ?? undefined) : undefined;
+            if (requestEffort === 'minimal') requestEffort = 'low';
+        }
         const client = new OpenAI({ apiKey, baseURL: baseURL, defaultHeaders });
         const schemaObj =
             schema && schemaName && !format
@@ -878,16 +893,22 @@ export async function infer<OutputSchema extends z.ZodObject>({
                 ...schemaObj,
                 ...extraBody,
                 ...toolsOpts,
-                model: modelName,
-                messages: messagesToPass as OpenAI.ChatCompletionMessageParam[],
-                max_completion_tokens: maxTokens || 150000,
+                model: directMiniMax ? modelName.slice('minimax/'.length) : modelName,
+                messages: (miniMaxM4 ? messagesToPass.map(message => {
+                    if (message.role !== 'assistant' || !message.reasoning) return message;
+                    const { reasoning, ...rest } = message;
+                    return { ...rest, reasoning_content: reasoning };
+                }) : messagesToPass) as OpenAI.ChatCompletionMessageParam[],
+                ...(directMiniMax
+                    ? { max_tokens: maxTokens }
+                    : { max_completion_tokens: maxTokens || 150000 }),
                 stream: stream ? true : false,
-                reasoning_effort: modelConfig.nonReasoning ? undefined : reasoning_effort,
+                reasoning_effort: requestEffort,
                 temperature,
                 frequency_penalty,
             }, {
                 signal: abortSignal,
-                headers: {
+                headers: directMiniMax ? undefined : {
                     "cf-aig-metadata": JSON.stringify({
                         chatId: metadata.agentId,
                         userId: metadata.userId,
@@ -1009,6 +1030,7 @@ export async function infer<OutputSchema extends z.ZodObject>({
         } else {
             // If not streaming, get the full response content (response is ChatCompletion)
             content = (response as OpenAI.ChatCompletion).choices[0]?.message?.content || '';
+            if (miniMaxM4) reasoning = extractReasoningDelta((response as OpenAI.ChatCompletion).choices[0]?.message);
             const allToolCalls = ((response as OpenAI.ChatCompletion).choices[0]?.message?.tool_calls as ChatCompletionMessageFunctionToolCall[] || []);
             const droppedNonStream = allToolCalls.filter(tc => !tc.function.name || tc.function.name.trim() === '');
             if (droppedNonStream.length) {
@@ -1114,6 +1136,7 @@ export async function infer<OutputSchema extends z.ZodObject>({
                         abortSignal,
                         onAssistantMessage,
                         completionConfig,
+                        runtimeOverrides,
                         shouldUseUserKey,
                         userApiToken,
                         userGateway,
@@ -1135,6 +1158,7 @@ export async function infer<OutputSchema extends z.ZodObject>({
                         abortSignal,
                         onAssistantMessage,
                         completionConfig,
+                        runtimeOverrides,
                         shouldUseUserKey,
                         userApiToken,
                         userGateway,
