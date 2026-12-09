@@ -1,4 +1,4 @@
-import type { CodeReviewOutputType, FileConceptType, FileOutputType } from "../agents/schemas";
+import type { Blueprint, CodeReviewOutputType, FileConceptType, FileOutputType } from "../agents/schemas";
 import type { AgentState } from "../agents/core/state";
 import type { ConversationState } from "../agents/inferutils/common";
 import type { CodeIssue, RuntimeError, StaticAnalysisResponse, TemplateDetails } from "../services/sandbox/sandboxTypes";
@@ -9,6 +9,8 @@ import type { RateLimitExceededError } from 'shared/types/errors';
 type ErrorMessage = {
     type: 'error';
     error: string;
+    code?: string; // Error code (e.g., 'USAGE_LIMIT_EXCEEDED')
+    showAsPopup?: boolean; // Flag to show as popup/toast instead of chat message
 };
 
 type StateMessage = {
@@ -66,6 +68,11 @@ type FileChunkGeneratedMessage = {
 type FileGeneratedMessage = {
 	type: 'file_generated';
 	file: FileOutputType;
+};
+
+type FileDeletedMessage = {
+	type: 'file_deleted';
+	filePath: string;
 };
 
 type FileRegeneratedMessage = {
@@ -243,11 +250,21 @@ export type CloudflareDeploymentCompletedMessage = {
 	workersUrl?: string;
 };
 
+/**
+ * Optional structured code on `cloudflare_deployment_error` letting clients
+ * distinguish Cloudflare-connection gate failures (missing OAuth token /
+ * no account selected) from generic deploy errors.
+ */
+export type CloudflareDeploymentErrorCode =
+	| 'cloudflare_not_connected'
+	| 'cloudflare_not_configured';
+
 export type CloudflareDeploymentErrorMessage = {
 	type: 'cloudflare_deployment_error';
 	message: string;
 	instanceId: string;
 	error: string;
+	code?: CloudflareDeploymentErrorCode;
 };
 
 type ScreenshotCaptureStartedMessage = {
@@ -333,11 +350,17 @@ type ConversationResponseMessage = {
 	enhancedRequest?: string;
 	pendingInputsCount?: number;
 	isStreaming?: boolean;
+	isDelta?: boolean;
+	reasoning?: {
+		delta?: string;
+		done?: boolean;
+	};
 	tool?: {
 		name: string;
 		status: 'start' | 'success' | 'error';
 		args?: Record<string, unknown>;
 		result?: string;
+		id?: string;
 	};
 };
 
@@ -357,6 +380,7 @@ type BlueprintUpdatedMessage = {
 	type: 'blueprint_updated';
 	message: string;
 	updatedKeys: string[];
+	blueprint?: Blueprint;
 };
 
 type BlueprintChunkMessage = {
@@ -410,6 +434,11 @@ export type ModelConfigsInfoMessage = {
 
 export type AgentDisplayConfig = ModelConfigsInfoMessage['configs']['agents'][number];
 export type ModelConfigsInfo = ModelConfigsInfoMessage['configs'];
+
+type UsageUpdatedMessage = {
+	type: 'usage_updated';
+	message: string;
+};
 
 type TerminalCommandMessage = {
 	type: 'terminal_command';
@@ -571,6 +600,7 @@ export type WebSocketMessage =
 	| FileRegeneratingMessage
 	| FileChunkGeneratedMessage
 	| FileGeneratedMessage
+	| FileDeletedMessage
 	| FileRegeneratedMessage
 	| GenerationCompleteMessage
 	| DeploymentStartedMessage
@@ -615,6 +645,7 @@ export type WebSocketMessage =
     | DeterministicCodeFixStartedMessage
     | DeterministicCodeFixCompletedMessage
 	| ModelConfigsInfoMessage
+	| UsageUpdatedMessage
 	| TerminalCommandMessage
 	| TerminalOutputMessage
 	| ServerLogMessage

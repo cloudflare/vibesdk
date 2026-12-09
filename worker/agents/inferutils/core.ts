@@ -7,7 +7,6 @@ import {
     generateTemplateForSchema,
     parseContentForSchema,
 } from './schemaFormatters';
-import { zodResponseFormat } from 'openai/helpers/zod.mjs';
 import {
     ChatCompletionMessageFunctionToolCall,
     type ReasoningEffort,
@@ -17,12 +16,69 @@ import { CompletionSignal, Message, MessageContent, MessageRole } from './common
 import { ToolCallResult, ToolDefinition, toOpenAITool } from '../tools/types';
 import { AgentActionKey, AI_MODEL_CONFIG, AIModelConfig, AIModels, InferenceMetadata, type InferenceRuntimeOverrides } from './config.types';
 import { RateLimitService } from '../../services/rate-limit/rateLimits';
+import { hasCloudflareConfigured } from '../../services/rate-limit/usageChecker';
 import { getUserConfigurableSettings } from '../../config';
 import { SecurityError, RateLimitExceededError } from 'shared/types/errors';
+import { getAccessTokenFromBlob } from '../../utils/tokenEncryption';
 import { RateLimitType } from 'worker/services/rate-limit/config';
 import { getMaxToolCallingDepth, MAX_LLM_MESSAGES } from '../constants';
 import { executeToolCallsWithDependencies } from './toolExecution';
 import { CompletionDetector } from './completionDetection';
+import { createLogger } from '../../logger';
+
+const logger = createLogger('Inference');
+
+type JsonSchemaNode = Record<string, unknown>;
+
+/**
+ * Recursively sanitize a JSON schema so it satisfies OpenAI strict json_schema mode:
+ * strip unsupported keywords ($schema, default) and force every object to declare
+ * additionalProperties:false with all properties required.
+ */
+function sanitizeStrictJsonSchema(node: unknown): unknown {
+    if (Array.isArray(node)) {
+        return node.map(sanitizeStrictJsonSchema);
+    }
+    if (node && typeof node === 'object') {
+        const obj = node as JsonSchemaNode;
+        delete obj['$schema'];
+        delete obj['default'];
+        if (obj.type === 'object' && obj.properties && typeof obj.properties === 'object') {
+            obj.additionalProperties = false;
+            obj.required = Object.keys(obj.properties as JsonSchemaNode);
+        }
+        for (const key of Object.keys(obj)) {
+            obj[key] = sanitizeStrictJsonSchema(obj[key]);
+        }
+        return obj;
+    }
+    return node;
+}
+
+/**
+ * Build an OpenAI-compatible json_schema response_format using zod 4's native
+ * `z.toJSONSchema`. The OpenAI SDK's `zodResponseFormat` relies on a vendored
+ * zod-v3 converter and silently emits `{ type: "string" }` for zod-v4 schemas,
+ * which makes models return a bare string instead of an object.
+ */
+function buildJsonSchemaResponseFormat(
+    schema: z.ZodType,
+    name: string,
+): OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'] {
+    const jsonSchema = z.toJSONSchema(schema, {
+        target: 'draft-7',
+        io: 'output',
+        unrepresentable: 'any',
+    }) as JsonSchemaNode;
+    return {
+        type: 'json_schema',
+        json_schema: {
+            name,
+            strict: true,
+            schema: sanitizeStrictJsonSchema(jsonSchema) as Record<string, unknown>,
+        },
+    };
+}
 
 function optimizeInputs(messages: Message[]): Message[] {
     return messages.map((message) => ({
@@ -38,6 +94,24 @@ type ToolAccumulatorEntry = ChatCompletionMessageFunctionToolCall & { index?: nu
 
 function synthIdForIndex(i: number): string {
     return `tool_${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * Extract a reasoning ("thinking") delta from a streaming chunk delta. Providers
+ * expose reasoning outside the OpenAI TS types under `reasoning` or
+ * `reasoning_content` (string, or `{ text }` object), so read it defensively.
+ */
+function extractReasoningDelta(delta: unknown): string {
+    if (!delta || typeof delta !== 'object') return '';
+    const record = delta as Record<string, unknown>;
+    for (const key of ['reasoning', 'reasoning_content'] as const) {
+        const value = record[key];
+        if (typeof value === 'string') return value;
+        if (value && typeof value === 'object' && typeof (value as { text?: unknown }).text === 'string') {
+            return (value as { text: string }).text;
+        }
+    }
+    return '';
 }
 
 function accumulateToolCallDelta(
@@ -197,13 +271,27 @@ function constructGatewayUrl(url: URL, providerOverride?: AIGatewayProviders): s
 }
 
 export async function buildGatewayUrl(
-	env: Env,
-	providerOverride?: AIGatewayProviders,
-	gatewayOverride?: { baseUrl: string; token: string },
+    env: Env,
+    providerOverride?: AIGatewayProviders,
+    gatewayOverride?: { baseUrl: string; token: string },
+    userGateway?: { accountId: string; gatewaySlug: string } | null,
 ): Promise<string> {
+    // If user has their own gateway configured (BYOK mode), use it
+    if (userGateway) {
+        const baseUrl = `https://gateway.ai.cloudflare.com/v1/${userGateway.accountId}/${userGateway.gatewaySlug}`;
+        logger.info('Using user AI Gateway', { baseUrl });
+        return providerOverride ? `${baseUrl}/${providerOverride}` : `${baseUrl}/compat`;
+    }
+
     // Runtime override (SDK): explicit AI Gateway base URL
     if (gatewayOverride?.baseUrl) {
         const url = new URL(gatewayOverride.baseUrl);
+        // Defense in depth: only allow https gateways. The primary protection
+        // against credential leaks is the apiKey<->baseURL coupling in
+        // getConfigurationForModel; this rejects malformed/insecure URLs.
+        if (url.protocol !== 'https:') {
+            throw new Error(`Invalid AI gateway baseUrl: only https is allowed (got ${url.protocol})`);
+        }
         return constructGatewayUrl(url, providerOverride);
     }
 
@@ -226,7 +314,7 @@ export async function buildGatewayUrl(
             console.warn(`Invalid CLOUDFLARE_AI_GATEWAY_URL provided: ${env.CLOUDFLARE_AI_GATEWAY_URL}. Falling back to AI bindings.`);
         }
     }
-    
+
     // Build the url via bindings
     const gateway = env.AI.gateway(env.CLOUDFLARE_AI_GATEWAY);
     const baseUrl = providerOverride ? await gateway.getUrl(providerOverride) : `${await gateway.getUrl()}compat`;
@@ -244,47 +332,111 @@ function isValidApiKey(apiKey: string): boolean {
     return true;
 }
 
-async function getApiKey(
-	provider: string,
-	env: Env,
-	_userId: string,
-	runtimeOverrides?: InferenceRuntimeOverrides,
-): Promise<string> {
-    console.log("Getting API key for provider: ", provider);
+/**
+ * Single source of truth for resolving the gateway/platform token chain.
+ * When the user supplies a custom gateway, only their own token is used;
+ * otherwise the platform's gateway/CF API token is used.
+ */
+function resolvePlatformGatewayToken(
+    env: Env,
+    gatewayOverride?: { baseUrl: string; token: string },
+    isUsingCustomGateway?: boolean,
+): string {
+    if (isUsingCustomGateway) {
+        return gatewayOverride?.token ?? '';
+    }
+    return gatewayOverride?.token ?? (env.CLOUDFLARE_AI_GATEWAY_TOKEN || env.CLOUDFLARE_API_TOKEN);
+}
 
+interface ResolvedApiKey {
+    apiKey: string;
+    /**
+     * True when the key belongs to the user (SDK BYOK key, decrypted user
+     * gateway token, or the user's own custom-gateway override token). When
+     * false, the key is platform-owned and a user-supplied gateway baseUrl
+     * must NOT be honored.
+     */
+    isUserCredential: boolean;
+}
+
+async function getApiKey(
+    provider: string,
+    env: Env,
+    userId: string,
+    runtimeOverrides?: InferenceRuntimeOverrides,
+    shouldUseUserKey?: boolean,
+    encryptedUserToken?: string | null,
+): Promise<ResolvedApiKey> {
+    logger.debug('Getting API key for provider', { provider });
+
+    // First check runtime overrides (SDK)
     const runtimeKey = runtimeOverrides?.userApiKeys?.[provider];
     if (runtimeKey && isValidApiKey(runtimeKey)) {
-        return runtimeKey;
+        return { apiKey: runtimeKey, isUserCredential: true };
     }
-    // Fallback to environment variables
+
+    // Check if we should use user's token (flag set once at request start)
+    if (shouldUseUserKey) {
+        logger.info('User exceeded free tier limits, attempting to use user API token');
+        
+        // Decrypt the encrypted token blob from browser storage
+        // Validates that token belongs to this user (prevents token theft)
+        if (encryptedUserToken) {
+            try {
+                const accessToken = await getAccessTokenFromBlob(encryptedUserToken, env, userId);
+                if (accessToken && isValidApiKey(accessToken)) {
+                    logger.info('Using user decrypted Cloudflare AI Gateway token');
+                    return { apiKey: accessToken, isUserCredential: true };
+                }
+            } catch (error) {
+                logger.warn('Failed to decrypt user token', { error });
+            }
+        }
+        logger.warn('User exceeded limits but no valid API token found, using free tier anyway');
+    }
+
+    // User supplied a custom gateway baseUrl: the user's gateway uses the
+    // user's credentials only. Resolve to their override token BEFORE any
+    // platform env fallback so a platform-owned secret is never paired with
+    // an attacker-controlled baseUrl.
+    if (runtimeOverrides?.aiGatewayOverride?.baseUrl) {
+        return {
+            apiKey: runtimeOverrides.aiGatewayOverride.token ?? '',
+            isUserCredential: true,
+        };
+    }
+
+    // Fallback to environment variables (platform-owned secret)
     const providerKeyString = provider.toUpperCase().replaceAll('-', '_');
     const envKey = `${providerKeyString}_API_KEY` as keyof Env;
-    let apiKey: string = env[envKey] as string;
-    
-    // Check if apiKey is empty or undefined and is valid
-    if (!isValidApiKey(apiKey)) {
-        // only use platform token if NOT using a custom gateway URL
-        // User's gateway = user's credentials only
-        if (runtimeOverrides?.aiGatewayOverride?.baseUrl) {
-            // User provided custom gateway
-            apiKey = runtimeOverrides.aiGatewayOverride.token ?? '';
-        } else {
-            apiKey = runtimeOverrides?.aiGatewayOverride?.token ?? env.CLOUDFLARE_AI_GATEWAY_TOKEN;
-        }
+    const envApiKey: string = env[envKey] as string;
+    if (isValidApiKey(envApiKey)) {
+        return { apiKey: envApiKey, isUserCredential: false };
     }
-    return apiKey;
+
+    // Final platform fallback: shared gateway/CF API token.
+    return {
+        apiKey: resolvePlatformGatewayToken(env, runtimeOverrides?.aiGatewayOverride, false),
+        isUserCredential: false,
+    };
 }
 
 export async function getConfigurationForModel(
     modelConfig: AIModelConfig,
-    env: Env, 
+    env: Env,
     userId: string,
     runtimeOverrides?: InferenceRuntimeOverrides,
+    shouldUseUserKey?: boolean,
+    userApiToken?: string | null,
+    userGateway?: { accountId: string; gatewaySlug: string } | null,
 ): Promise<{
     baseURL: string,
     apiKey: string,
     defaultHeaders?: Record<string, string>,
 }> {
+    // Determine if we're using user's own gateway (BYOK mode)
+    const useUserGateway = shouldUseUserKey && userGateway && userApiToken;
+
     let providerForcedOverride: AIGatewayProviders | undefined;
     if (modelConfig.directOverride) {
         switch(modelConfig.provider) {
@@ -303,30 +455,46 @@ export async function getConfigurationForModel(
                     baseURL: 'https://api.anthropic.com/v1/',
                     apiKey: env.ANTHROPIC_API_KEY,
                 };
-            case 'minimax':
-                return {
-                    baseURL: 'https://api.minimax.io/v1',
-                    apiKey: await getApiKey('minimax', env, userId, runtimeOverrides),
-                };
+            case 'minimax': {
+                const userKey = runtimeOverrides?.userApiKeys?.minimax;
+                const apiKey = userKey && isValidApiKey(userKey) ? userKey : env.MINIMAX_API_KEY;
+                if (!apiKey || !isValidApiKey(apiKey)) {
+                    throw new Error('A MiniMax API key is required for direct inference');
+                }
+                return { baseURL: 'https://api.minimax.io/v1', apiKey };
+            }
             default:
                 providerForcedOverride = modelConfig.provider as AIGatewayProviders;
                 break;
         }
     }
 
-    const gatewayOverride = runtimeOverrides?.aiGatewayOverride;
+    // Resolve the API key first so the baseURL choice can be coupled to key
+    // ownership. A user-supplied gateway baseUrl is only honored when the
+    // resolved key is the user's own credential; if we fall back to a
+    // platform-owned env key, the override is dropped and we route through the
+    // platform gateway instead.
+    const { apiKey, isUserCredential } = await getApiKey(modelConfig.provider, env, userId, runtimeOverrides, shouldUseUserKey, userApiToken);
+
+    const requestedCustomGateway = !!runtimeOverrides?.aiGatewayOverride?.baseUrl;
+    const honorGatewayOverride = requestedCustomGateway && isUserCredential;
+    if (requestedCustomGateway && !honorGatewayOverride) {
+        logger.warn('Ignoring user-supplied AI gateway baseUrl: resolved API key is platform-owned', {
+            provider: modelConfig.provider,
+        });
+    }
+
+    const gatewayOverride = honorGatewayOverride ? runtimeOverrides?.aiGatewayOverride : undefined;
     const isUsingCustomGateway = !!gatewayOverride?.baseUrl;
-    const baseURL = await buildGatewayUrl(env, providerForcedOverride, gatewayOverride);
 
-    const gatewayToken = isUsingCustomGateway
-        ? gatewayOverride?.token
-        : (gatewayOverride?.token ?? env.CLOUDFLARE_AI_GATEWAY_TOKEN);  // Platform gateway
+    // Use user's gateway if in BYOK mode, otherwise use platform gateway or runtime override
+    const baseURL = await buildGatewayUrl(env, providerForcedOverride, gatewayOverride, useUserGateway ? userGateway : null);
 
-    // Try to find API key of type <PROVIDER>_API_KEY else default to gateway token
-    const apiKey = await getApiKey(modelConfig.provider, env, userId, runtimeOverrides);
+    const gatewayToken = resolvePlatformGatewayToken(env, gatewayOverride, isUsingCustomGateway);
 
-    // AI Gateway wholesaling: when using BYOK provider key + platform gateway token
-    const defaultHeaders = gatewayToken && apiKey !== gatewayToken ? {
+    // AI Gateway Wholesaling checks - only needed when using platform gateway with user's key
+    // When using user's own gateway, no wholesaling header needed
+    const defaultHeaders = !useUserGateway && gatewayToken && apiKey !== gatewayToken ? {
         'cf-aig-authorization': `Bearer ${gatewayToken}`,
     } : undefined;
     return {
@@ -349,6 +517,7 @@ type InferArgsBase = {
     stream?: {
         chunk_size: number;
         onChunk: (chunk: string) => void;
+        onReasoning?: (delta: string) => void;
     };
     tools?: ToolDefinition<any, any>[];
     providerOverride?: 'cloudflare' | 'direct';
@@ -356,10 +525,14 @@ type InferArgsBase = {
     abortSignal?: AbortSignal;
     onAssistantMessage?: (message: Message) => Promise<void>;
     completionConfig?: CompletionConfig;
+    onUsageConsumed?: () => void;
+    shouldUseUserKey?: boolean;
+    userApiToken?: string | null;
+    userGateway?: { accountId: string; gatewaySlug: string } | null;
 };
 
 type InferArgsStructured = InferArgsBase & {
-    schema: z.AnyZodObject;
+    schema: z.ZodObject;
     schemaName: string;
 };
 
@@ -441,7 +614,7 @@ const claude_thinking_budget_tokens = {
     minimal: 1000,
 };
 
-export type InferResponseObject<OutputSchema extends z.AnyZodObject> = {
+export type InferResponseObject<OutputSchema extends z.ZodObject> = {
     object: z.infer<OutputSchema>;
     toolCallContext?: ToolCallContext;
 };
@@ -495,14 +668,14 @@ function updateToolCallContext(
     return newToolCallContext;
 }
 
-export function infer<OutputSchema extends z.AnyZodObject>(
+export function infer<OutputSchema extends z.ZodObject>(
     args: InferArgsStructured,
     toolCallContext?: ToolCallContext,
 ): Promise<InferResponseObject<OutputSchema>>;
 
 export function infer(args: InferArgsBase, toolCallContext?: ToolCallContext): Promise<InferResponseString>;
 
-export function infer<OutputSchema extends z.AnyZodObject>(
+export function infer<OutputSchema extends z.ZodObject>(
     args: InferWithCustomFormatArgs,
     toolCallContext?: ToolCallContext,
 ): Promise<InferResponseObject<OutputSchema>>;
@@ -512,7 +685,7 @@ export function infer<OutputSchema extends z.AnyZodObject>(
  * This uses the response_format.schema parameter to ensure the model returns
  * a response that matches the provided schema.
  */
-export async function infer<OutputSchema extends z.AnyZodObject>({
+export async function infer<OutputSchema extends z.ZodObject>({
     env,
     metadata,
     messages,
@@ -532,6 +705,10 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
     abortSignal,
     onAssistantMessage,
     completionConfig,
+    onUsageConsumed,
+    shouldUseUserKey,
+    userApiToken,
+    userGateway,
 }: InferArgsBase & {
     schema?: OutputSchema;
     schemaName?: string;
@@ -558,8 +735,24 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
     
     try {
         const userConfig = await getUserConfigurableSettings(env, metadata.userId)
-        // Maybe in the future can expand using config object for other stuff like global model configs?
-        await RateLimitService.enforceLLMCallsRateLimit(env, userConfig.security.rateLimit, metadata.userId, modelName)
+        const isUsingBYOK = !!shouldUseUserKey && !!userApiToken;
+        const hasCfConnected = await hasCloudflareConfigured(env, metadata.userId);
+
+        // Skip rate limiting for BYOK users (they pay for their own usage)
+        // and for users who have connected Cloudflare (configurable)
+        await RateLimitService.enforceLLMCallsRateLimit(
+            env,
+            userConfig.security.rateLimit,
+            metadata.userId,
+            modelName,
+            "", // suffix
+            isUsingBYOK,
+            hasCfConnected
+        );
+        
+        // Notify that usage was consumed
+        onUsageConsumed?.();
+        
         const modelConfig = AI_MODEL_CONFIG[modelName as AIModels];
 
         const { apiKey, baseURL, defaultHeaders } = await getConfigurationForModel(
@@ -567,16 +760,26 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
             env,
             metadata.userId,
             runtimeOverrides,
+            shouldUseUserKey,
+            userApiToken,
+            userGateway
         );
         console.log(`baseUrl: ${baseURL}, modelName: ${modelName}`);
 
         // Remove [*.] from model name
         modelName = modelName.replace(/\[.*?\]/, '');
 
+        const directMiniMax = modelConfig.directOverride && modelConfig.provider === 'minimax';
+        const miniMaxM4 = directMiniMax && modelName === AIModels.MINIMAX_M4;
+        let requestEffort = modelConfig.nonReasoning ? undefined : reasoning_effort;
+        if (directMiniMax) {
+            requestEffort = miniMaxM4 ? (reasoning_effort ?? undefined) : undefined;
+            if (requestEffort === 'minimal') requestEffort = 'low';
+        }
         const client = new OpenAI({ apiKey, baseURL: baseURL, defaultHeaders });
         const schemaObj =
             schema && schemaName && !format
-                ? { response_format: zodResponseFormat(schema, schemaName) }
+                ? { response_format: buildJsonSchemaResponseFormat(schema, schemaName) }
                 : {};
         const extraBody = modelName.includes('claude')? {
                     extra_body: {
@@ -690,16 +893,22 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
                 ...schemaObj,
                 ...extraBody,
                 ...toolsOpts,
-                model: modelName,
-                messages: messagesToPass as OpenAI.ChatCompletionMessageParam[],
-                max_completion_tokens: maxTokens || 150000,
+                model: directMiniMax ? modelName.slice('minimax/'.length) : modelName,
+                messages: (miniMaxM4 ? messagesToPass.map(message => {
+                    if (message.role !== 'assistant' || !message.reasoning) return message;
+                    const { reasoning, ...rest } = message;
+                    return { ...rest, reasoning_content: reasoning };
+                }) : messagesToPass) as OpenAI.ChatCompletionMessageParam[],
+                ...(directMiniMax
+                    ? { max_tokens: maxTokens }
+                    : { max_completion_tokens: maxTokens || 150000 }),
                 stream: stream ? true : false,
-                reasoning_effort: modelConfig.nonReasoning ? undefined : reasoning_effort,
+                reasoning_effort: requestEffort,
                 temperature,
                 frequency_penalty,
             }, {
                 signal: abortSignal,
-                headers: {
+                headers: directMiniMax ? undefined : {
                     "cf-aig-metadata": JSON.stringify({
                         chatId: metadata.agentId,
                         userId: metadata.userId,
@@ -730,6 +939,7 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
         */
 
         let content = '';
+        let reasoning = '';
         if (stream) {
             // If streaming is enabled, handle the stream response
             if (response instanceof Stream) {
@@ -757,7 +967,16 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
                             console.error('Error processing tool calls in streaming:', error);
                         }
                     }
-                    
+
+                    // Capture provider reasoning ("thinking") deltas when present. Not part
+                    // of the OpenAI TS types, so read them off the raw delta record. Different
+                    // providers use `reasoning` or `reasoning_content`.
+                    const reasoningDelta = extractReasoningDelta(delta);
+                    if (reasoningDelta) {
+                        reasoning += reasoningDelta;
+                        stream.onReasoning?.(reasoningDelta);
+                    }
+
                     // Process content
                     content += delta?.content || '';
                     const slice = content.slice(streamIndex);
@@ -811,6 +1030,7 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
         } else {
             // If not streaming, get the full response content (response is ChatCompletion)
             content = (response as OpenAI.ChatCompletion).choices[0]?.message?.content || '';
+            if (miniMaxM4) reasoning = extractReasoningDelta((response as OpenAI.ChatCompletion).choices[0]?.message);
             const allToolCalls = ((response as OpenAI.ChatCompletion).choices[0]?.message?.tool_calls as ChatCompletionMessageFunctionToolCall[] || []);
             const droppedNonStream = allToolCalls.filter(tc => !tc.function.name || tc.function.name.trim() === '');
             if (droppedNonStream.length) {
@@ -822,7 +1042,10 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
             console.log(`Total tokens used in prompt: ${totalTokens}`);
         }
 
-        const assistantMessage = { role: "assistant" as MessageRole, content, tool_calls: toolCalls };
+        const assistantMessage: Message = { role: "assistant" as MessageRole, content, tool_calls: toolCalls };
+        if (reasoning) {
+            assistantMessage.reasoning = reasoning;
+        }
 
         if (onAssistantMessage) {
             await onAssistantMessage(assistantMessage);
@@ -839,6 +1062,9 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
             console.warn('No content received from OpenAI', JSON.stringify(response, null, 2));
             return { string: "", toolCallContext };
         }
+
+        // Usage tracking is handled by RateLimitService.enforceLLMCallsRateLimit() via DORateLimitStore
+
         let executedToolCalls: ToolCallResult[] = [];
         if (tools) {
             // console.log(`Tool calls:`, JSON.stringify(toolCalls, null, 2), 'definition:', JSON.stringify(tools, null, 2));
@@ -910,6 +1136,10 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
                         abortSignal,
                         onAssistantMessage,
                         completionConfig,
+                        runtimeOverrides,
+                        shouldUseUserKey,
+                        userApiToken,
+                        userGateway,
                     }, newToolCallContext);
                     return output;
                 } else {
@@ -928,6 +1158,10 @@ export async function infer<OutputSchema extends z.AnyZodObject>({
                         abortSignal,
                         onAssistantMessage,
                         completionConfig,
+                        runtimeOverrides,
+                        shouldUseUserKey,
+                        userApiToken,
+                        userGateway,
                     }, newToolCallContext);
                     return output;
                 }

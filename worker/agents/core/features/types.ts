@@ -100,6 +100,20 @@ export interface PlatformCapabilities {
 
 	/** Platform version */
 	version: string;
+
+	/**
+	 * Whether think apps deploy to the user's own Cloudflare account
+	 * (ENABLE_USER_ACCOUNT_DEPLOY). When false, think deploys target the
+	 * platform dispatch namespace instead.
+	 */
+	userAccountDeploy: boolean;
+
+	/**
+	 * Whether Cloudflare Artifacts is enabled (ENABLE_ARTIFACTS). When true,
+	 * think apps keep durable git history in Artifacts and the read-only Repo
+	 * viewer is available; when false there is no Artifacts repo to browse.
+	 */
+	artifacts: boolean;
 }
 
 /**
@@ -114,7 +128,10 @@ export const DEFAULT_FEATURE_DEFINITIONS: Record<ProjectType, Omit<FeatureDefini
 		capabilities: {
 			hasPreview: true,
 			hasLiveReload: true,
-			requiresSandbox: true,
+			// Think apps keep their files in SpaceDO; previews are served by
+			// SpaceDO's `/preview/:branch` route via worker_loaders. The
+			// Container sandbox is not used.
+			requiresSandbox: false,
 			requiresWebSocket: true,
 			supportedViews: ['editor', 'preview', 'docs', 'blueprint'],
 			defaultView: 'editor',
@@ -122,7 +139,7 @@ export const DEFAULT_FEATURE_DEFINITIONS: Record<ProjectType, Omit<FeatureDefini
 			hasCustomHeaderActions: true,
 			hasCustomSidebar: false,
 			hasCustomFileFilter: false,
-			behaviorType: 'phasic',
+			behaviorType: 'think',
 		},
 	},
 	presentation: {

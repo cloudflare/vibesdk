@@ -1,17 +1,20 @@
 import { type RefObject, type ReactNode, Suspense, useState, useCallback } from 'react';
 import { WebSocket } from 'partysocket';
-import { MonacoEditor } from '../../../components/monaco-editor/monaco-editor';
+import { MonacoEditor } from '../../../components/monaco-editor/lazy-monaco-editor';
 import { motion } from 'framer-motion';
 import { RefreshCw } from 'lucide-react';
 import { Blueprint } from './blueprint';
 import { FileExplorer } from './file-explorer';
 import { PreviewIframe } from './preview-iframe';
+import { PreviewCompatBanner } from './preview-compat-banner';
 import { MarkdownDocsPreview } from './markdown-docs-preview';
 import { ViewContainer } from './view-container';
 import { ViewHeader } from './view-header';
 import { PreviewHeaderActions } from './preview-header-actions';
 import { EditorHeaderActions } from './editor-header-actions';
 import { Copy } from './copy';
+import { DatabaseViewer } from './database-viewer';
+import { ArtifactRepoViewerPanel } from './artifact-repo-viewer';
 import { featureRegistry } from '@/features';
 import type { FileType, BlueprintType, BehaviorType, ModelConfigsInfo, TemplateDetails, ProjectType } from '@/api-types';
 import type { ContentDetectionResult } from '../utils/content-detector';
@@ -20,8 +23,8 @@ import type { Edit } from '../hooks/use-chat';
 
 interface MainContentPanelProps {
 	// View state
-	view: 'editor' | 'preview' | 'docs' | 'blueprint' | 'terminal' | 'presentation';
-	onViewChange: (mode: 'preview' | 'editor' | 'docs' | 'blueprint' | 'presentation') => void;
+	view: 'editor' | 'preview' | 'docs' | 'blueprint' | 'terminal' | 'presentation' | 'database' | 'repo';
+	onViewChange: (mode: 'preview' | 'editor' | 'docs' | 'blueprint' | 'presentation' | 'database' | 'repo') => void;
 
 	// Content detection
 	hasDocumentation: boolean;
@@ -66,6 +69,13 @@ interface MainContentPanelProps {
 	behaviorType?: BehaviorType;
 	websocket?: WebSocket;
 
+	// DB tab (think-behavior only)
+	agentId?: string;
+	databaseAvailable: boolean;
+
+	// Repo tab (think-behavior only) — read-only Artifacts repository viewer
+	repoAvailable: boolean;
+
 	// Refs
 	previewRef: RefObject<HTMLIFrameElement | null>;
 	editorRef: RefObject<HTMLDivElement | null>;
@@ -102,7 +112,14 @@ export function MainContentPanel(props: MainContentPanelProps) {
 		previewRef,
 		editorRef,
 		templateDetails,
+		agentId,
+		databaseAvailable,
+		repoAvailable,
 	} = props;
+
+	// Think apps surface Clone/GitHub inside the Repo tab, so hide them from the
+	// generic preview/editor header to avoid duplication.
+	const showHeaderGitActions = !(behaviorType === 'think' && repoAvailable);
 
 	// Feature-specific state management
 	const [featureState, setFeatureStateInternal] = useState<Record<string, unknown>>({});
@@ -111,13 +128,15 @@ export function MainContentPanel(props: MainContentPanelProps) {
 	}, []);
 
 	const commonHeaderProps = {
-		view: view as 'preview' | 'editor' | 'docs' | 'blueprint' | 'presentation',
+		view: view as 'preview' | 'editor' | 'docs' | 'blueprint' | 'presentation' | 'database' | 'repo',
 		onViewChange,
 		previewAvailable,
 		showTooltip,
 		hasDocumentation,
 		previewUrl,
 		projectType,
+		databaseAvailable,
+		repoAvailable,
 	};
 
 	const renderViewWithHeader = (
@@ -175,8 +194,8 @@ export function MainContentPanel(props: MainContentPanelProps) {
 		const previewContent = FeaturePreviewComponent ? (
 			<Suspense
 				fallback={
-					<div className="flex-1 w-full h-full flex items-center justify-center bg-bg-3">
-						<RefreshCw className="size-6 text-accent animate-spin" />
+					<div className="flex-1 w-full h-full flex items-center justify-center bg-kumo-base">
+						<RefreshCw className="size-6 text-kumo-brand animate-spin" />
 					</div>
 				}
 			>
@@ -242,6 +261,7 @@ export function MainContentPanel(props: MainContentPanelProps) {
 					onGitCloneClick={onGitCloneClick}
 					isGitHubExportReady={isGitHubExportReady}
 					onGitHubExportClick={githubExport.openModal}
+					showGitActions={showHeaderGitActions}
 					loadingConfigs={loadingConfigs}
 					onRequestConfigs={onRequestConfigs}
 				/>
@@ -254,19 +274,25 @@ export function MainContentPanel(props: MainContentPanelProps) {
 				onGitCloneClick={onGitCloneClick}
 				isGitHubExportReady={isGitHubExportReady}
 				onGitHubExportClick={githubExport.openModal}
+				showGitActions={showHeaderGitActions}
 				previewRef={previewRef}
 			/>
 		);
 
 		return renderViewWithHeader(
-			<div className="flex items-center gap-2">
-				<span className="text-sm font-mono text-text-50/70">
+			<div className="flex min-w-0 items-center gap-2">
+				<span
+					className="truncate text-sm font-mono text-text-50/70"
+					title={previewTitle}
+				>
 					{previewTitle}
 				</span>
-				<Copy text={previewUrl} />
+				<span className="shrink-0">
+					<Copy text={previewUrl} />
+				</span>
 				{showManualRefresh && (
 					<button
-						className="p-1 hover:bg-bg-2 rounded transition-colors"
+						className="shrink-0 p-1 hover:bg-kumo-elevated rounded transition-colors"
 						onClick={onManualRefresh}
 						title="Refresh preview"
 					>
@@ -274,7 +300,10 @@ export function MainContentPanel(props: MainContentPanelProps) {
 					</button>
 				)}
 			</div>,
-			previewContent,
+			<div className="flex flex-1 min-h-0 flex-col">
+				<PreviewCompatBanner previewUrl={previewUrl} />
+				<div className="relative flex flex-1 min-h-0 flex-col">{previewContent}</div>
+			</div>,
 			headerActions
 		);
 	};
@@ -285,7 +314,7 @@ export function MainContentPanel(props: MainContentPanelProps) {
 				<span className="text-sm text-text-50/70 font-mono">Blueprint.md</span>
 				{previewUrl && <Copy text={previewUrl} />}
 			</div>,
-			<div className="flex-1 overflow-y-auto bg-bg-3">
+			<div className="flex-1 overflow-y-auto bg-kumo-base">
 				<div className="py-12 mx-auto">
 					<Blueprint
 						blueprint={blueprint ?? ({} as BlueprintType)}
@@ -309,7 +338,7 @@ export function MainContentPanel(props: MainContentPanelProps) {
 							currentFile={undefined}
 							onFileClick={onFileClick}
 						/>
-						<div className="flex-1 flex items-center justify-center bg-bg-3">
+						<div className="flex-1 flex items-center justify-center bg-kumo-base">
 							<span className="text-text-50/50 text-sm">No file selected</span>
 						</div>
 					</div>
@@ -321,6 +350,7 @@ export function MainContentPanel(props: MainContentPanelProps) {
 					onGitCloneClick={onGitCloneClick}
 					isGitHubExportReady={isGitHubExportReady}
 					onGitHubExportClick={githubExport.openModal}
+					showGitActions={showHeaderGitActions}
 					editorRef={editorRef}
 				/>
 			);
@@ -341,6 +371,8 @@ export function MainContentPanel(props: MainContentPanelProps) {
 					<div className="flex-1">
 						<MonacoEditor
 							className="h-full"
+							path={activeFile.filePath}
+							stickToBottom={!!activeFile.isGenerating}
 							createOptions={{
 								value: activeFile.fileContents || '',
 								language: activeFile.language || 'plaintext',
@@ -349,7 +381,6 @@ export function MainContentPanel(props: MainContentPanelProps) {
 								lineNumbers: 'on',
 								scrollBeyondLastLine: false,
 								fontSize: 13,
-								theme: 'vibesdk',
 								automaticLayout: true,
 							}}
 							find={edit?.filePath === activeFile.filePath ? edit.search : undefined}
@@ -365,8 +396,35 @@ export function MainContentPanel(props: MainContentPanelProps) {
 				onGitCloneClick={onGitCloneClick}
 				isGitHubExportReady={isGitHubExportReady}
 				onGitHubExportClick={githubExport.openModal}
+				showGitActions={showHeaderGitActions}
 				editorRef={editorRef}
 			/>
+		);
+	};
+
+	const renderDatabaseView = () => {
+		if (!databaseAvailable || !agentId) return null;
+		return renderViewWithHeader(
+			<div className="flex items-center gap-2">
+				<span className="text-sm font-mono text-text-50/70">Database</span>
+			</div>,
+			<DatabaseViewer agentId={agentId} enabled={view === 'database'} />,
+		);
+	};
+
+	const renderRepoView = () => {
+		if (!repoAvailable || !agentId) return null;
+		return renderViewWithHeader(
+			<div className="flex items-center gap-2">
+				<span className="text-sm font-mono text-text-50/70">Repository</span>
+			</div>,
+			<ArtifactRepoViewerPanel
+				repoName={agentId}
+				enabled={view === 'repo'}
+				onGitCloneClick={onGitCloneClick}
+				isGitHubExportReady={isGitHubExportReady}
+				onGitHubExportClick={githubExport.openModal}
+			/>,
 		);
 	};
 
@@ -381,6 +439,10 @@ export function MainContentPanel(props: MainContentPanelProps) {
 				return renderBlueprintView();
 			case 'editor':
 				return renderEditorView();
+			case 'database':
+				return renderDatabaseView();
+			case 'repo':
+				return renderRepoView();
 			default:
 				return null;
 		}
@@ -388,7 +450,7 @@ export function MainContentPanel(props: MainContentPanelProps) {
 
 	return (
 		<motion.div
-			className="flex-1 flex flex-col overflow-hidden"
+			className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden"
 			initial={{ opacity: 0, scale: 0.84 }}
 			animate={{ opacity: 1, scale: 1 }}
 			transition={{ duration: 0.3, ease: 'easeInOut' }}

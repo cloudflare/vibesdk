@@ -341,7 +341,17 @@ const MODELS_MASTER = {
 
     // --- MiniMax Models ---
     // https://platform.minimax.io/docs/api-reference/text-openai-api
-    // MiniMax-M3 is the latest flagship model (default), M2.7 retained for compatibility.
+    MINIMAX_M4: {
+        id: 'minimax/MiniMax-M4',
+        config: {
+            name: 'MiniMax M4',
+            size: ModelSize.LARGE,
+            provider: 'minimax',
+            creditCost: 3.2, // $0.80 per million input tokens
+            contextSize: 1_000_000,
+            directOverride: true,
+        }
+    },
     MINIMAX_M3: {
         id: 'minimax/MiniMax-M3',
         config: {
@@ -478,6 +488,13 @@ export interface InferenceContext {
     abortSignal?: AbortSignal;
     userModelConfigs?: Record<AgentActionKey, ModelConfig>;
     runtimeOverrides?: InferenceRuntimeOverrides;
+    shouldUseUserKey?: boolean; // Set once at request start based on limit check
+    userApiToken?: string | null; // Encrypted Cloudflare OAuth token blob read server-side from the HttpOnly cookie (or captured at WS upgrade time) and decrypted by the backend; never sent as a client header.
+    userGateway?: { // User's AI Gateway for BYOK
+        accountId: string;
+        gatewaySlug: string;
+    } | null;
+    onUsageConsumed?: () => void; // Called after each LLM call consumes credits
 }
 
 /**
@@ -487,6 +504,20 @@ export type CredentialsPayload = {
 	providers?: Record<string, { apiKey: string }>;
 	aiGateway?: { baseUrl: string; token: string };
 };
+
+/**
+ * Validates a user-supplied AI gateway baseUrl. Requires a well-formed
+ * absolute https URL. Returns false for malformed or non-https values so the
+ * override is dropped rather than plumbed downstream.
+ */
+function isValidGatewayBaseUrl(baseUrl: string | undefined): boolean {
+	if (!baseUrl) return false;
+	try {
+		return new URL(baseUrl).protocol === 'https:';
+	} catch {
+		return false;
+	}
+}
 
 export function credentialsToRuntimeOverrides(
 	credentials: CredentialsPayload | undefined,
@@ -499,9 +530,11 @@ export function credentialsToRuntimeOverrides(
 	}
 
 	const hasKeys = Object.keys(userApiKeys).length > 0;
+	const hasValidGateway =
+		!!credentials.aiGateway && isValidGatewayBaseUrl(credentials.aiGateway.baseUrl);
 	return {
 		...(hasKeys ? { userApiKeys } : {}),
-		...(credentials.aiGateway ? { aiGatewayOverride: credentials.aiGateway } : {}),
+		...(hasValidGateway ? { aiGatewayOverride: credentials.aiGateway } : {}),
 	};
 }
 

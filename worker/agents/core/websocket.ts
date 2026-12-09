@@ -2,20 +2,37 @@ import { Connection } from 'agents';
 import { createLogger } from '../../logger';
 import { WebSocketMessageRequests, WebSocketMessageResponses } from '../constants';
 import { WebSocketMessage, WebSocketMessageData, WebSocketMessageType } from '../../api/websocketTypes';
-import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_SIZE_BYTES } from '../../types/image-attachment';
-// import { credentialsToRuntimeOverrides, type CredentialsPayload } from '../inferutils/config.types';
+import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_SIZE_BYTES, type ImageAttachment } from '../../types/image-attachment';
+import { type CredentialsPayload } from '../inferutils/config.types';
+import { checkUsageAndBalance } from '../../services/rate-limit';
 import type { CodeGeneratorAgent } from './codingAgent';
+import type { DeploymentTarget } from './types';
+
+// Type for incoming WebSocket messages
+interface IncomingWebSocketMessage {
+    type: string;
+    message?: string;
+    images?: ImageAttachment[];
+    credentials?: CredentialsPayload;
+    commitHash?: string;
+    target?: DeploymentTarget;
+    data?: {
+        url?: string;
+        viewport?: unknown;
+        [key: string]: unknown;
+    };
+}
 
 const logger = createLogger('CodeGeneratorWebSocket');
 
-export function handleWebSocketMessage(
+export async function handleWebSocketMessage(
     agent: CodeGeneratorAgent, 
     connection: Connection, 
     message: string
-): void {
+): Promise<void> {
     try {
         logger.info(`Received WebSocket message from ${connection.id}: ${message}`);
-        const parsedMessage = JSON.parse(message);
+        const parsedMessage = JSON.parse(message) as IncomingWebSocketMessage;
 
         switch (parsedMessage.type) {
             case WebSocketMessageRequests.SESSION_INIT: {
@@ -56,17 +73,25 @@ export function handleWebSocketMessage(
                     }
                 });
                 break;
-            case WebSocketMessageRequests.DEPLOY:
-                agent.deployProject().then((deploymentResult) => {
-                    if (!deploymentResult.success) {
-                        logger.error('Deployment failed', deploymentResult);
+            case WebSocketMessageRequests.DEPLOY: {
+                const target = parsedMessage.target ??
+                    (agent.state.behaviorType === 'think' ? 'user' : 'platform');
+                if (target !== 'platform' && target !== 'user') {
+                    sendError(connection, `Unsupported deployment target: ${String(target)}`);
+                    return;
+                }
+                agent.deployToCloudflare(target).then((deploymentResult) => {
+                    if (!deploymentResult?.deploymentUrl) {
+                        logger.error('Deployment failed', { target });
                         return;
                     }
                     logger.info('Deployment completed', deploymentResult);
                 }).catch((error: unknown) => {
                     logger.error('Error during deployment:', error);
+                    sendError(connection, error instanceof Error ? error.message : String(error));
                 });
                 break;
+            }
             case WebSocketMessageRequests.PREVIEW:
                 // Deploy current state for preview
                 logger.info('Deploying for preview');
@@ -76,8 +101,32 @@ export function handleWebSocketMessage(
                     logger.error('Error during preview deployment:', error);
                 });
                 break;
+            case WebSocketMessageRequests.ROLLBACK_TO_COMMIT: {
+                const commitHash = parsedMessage.commitHash;
+                if (!commitHash) {
+                    sendError(connection, 'Missing commitHash for rollback');
+                    return;
+                }
+                const behavior = agent.getBehavior() as unknown as {
+                    rollbackToCommit?: (commitHash: string) => Promise<void>;
+                };
+                if (typeof behavior.rollbackToCommit !== 'function') {
+                    sendError(connection, 'Rollback is not supported for this app');
+                    return;
+                }
+                logger.info('Rolling back to commit', { commitHash });
+                behavior.rollbackToCommit(commitHash).catch((error: unknown) => {
+                    logger.error('Error during rollback:', error);
+                    sendError(connection, `Error during rollback: ${error instanceof Error ? error.message : String(error)}`);
+                });
+                break;
+            }
             case WebSocketMessageRequests.CAPTURE_SCREENSHOT:
-                agent.getBehavior().captureScreenshot(parsedMessage.data.url, parsedMessage.data.viewport).then((screenshotResult) => {
+                if (!parsedMessage.data?.url) {
+                    sendError(connection, 'Missing url for screenshot capture');
+                    return;
+                }
+                agent.getBehavior().captureScreenshot(parsedMessage.data.url, parsedMessage.data.viewport as { width: number; height: number } | undefined).then((screenshotResult) => {
                     if (!screenshotResult) {
                         logger.error('Failed to capture screenshot');
                         return;
@@ -158,11 +207,59 @@ export function handleWebSocketMessage(
                     
                     // Validate each image size
                     for (const image of parsedMessage.images) {
-                        if (image.size > MAX_IMAGE_SIZE_BYTES) {
+                        if (image.size && image.size > MAX_IMAGE_SIZE_BYTES) {
                             sendError(connection, `Image "${image.filename}" exceeds maximum size of ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB`);
                             return;
                         }
                     }
+                }
+                
+                // Check usage limits before processing user suggestion
+                try {
+                    const env = agent.env;
+                    const userId = agent.state.metadata.userId;
+
+                    // The encrypted blob was captured from the HttpOnly cookie at WS
+                    // upgrade time (see codingAgent.onConnect) and stored in DO state.
+                    // WS frames do not carry cookies, so we rely on that snapshot.
+                    const userToken = agent.state.cloudflareToken || null;
+
+                    // Check limits and balance (this may transparently refresh the token).
+                    const wsOrigin = agent.state.wsOrigin || undefined;
+                    const limitResult = await checkUsageAndBalance(env, userId, undefined, userToken, wsOrigin);
+
+                    // If a refresh occurred, keep the DO-cached blob fresh so subsequent
+                    // user_suggestion messages pick up the new access token.
+                    if (limitResult.refreshedBlob) {
+                        agent.setState({ ...agent.state, cloudflareToken: limitResult.refreshedBlob });
+                    }
+
+                    if (!limitResult.allowed) {
+                        logger.warn('User suggestion blocked by usage check', {
+                            userId,
+                            reason: limitResult.reason,
+                            withinLimits: limitResult.withinLimits,
+                            remaining: limitResult.remaining,
+                            hasUserToken: limitResult.hasUserToken,
+                            balance: limitResult.balance,
+                        });
+                        
+                        // Send structured error for frontend to show as popup
+                        sendToConnection(connection, WebSocketMessageResponses.ERROR, {
+                            error: limitResult.reason,
+                            code: 'USAGE_LIMIT_EXCEEDED',
+                            showAsPopup: true,
+                        });
+                        return;
+                    }
+                    
+                } catch (error) {
+                    logger.error('Failed to check usage:', error);
+                    sendToConnection(connection, WebSocketMessageResponses.ERROR, {
+                        error: `Error processing request: ${error instanceof Error ? error.message : String(error)}`,
+                        showAsPopup: true,
+                    });
+                    return;
                 }
                 
                 agent.handleUserInput(parsedMessage.message, parsedMessage.images).catch((error: unknown) => {
@@ -194,10 +291,13 @@ export function handleWebSocketMessage(
                 break;
             case WebSocketMessageRequests.GET_CONVERSATION_STATE:
                 try {
-                    const state = agent.getConversationState();
-                    const debugState = agent.getBehavior().getDeepDebugSessionState();
-                    logger.info('Conversation state retrieved', state);
-                    sendToConnection(connection, WebSocketMessageResponses.CONVERSATION_STATE, { 
+                    const loader = agent.getConversationMessageLoader();
+                    const state = await loader.load();
+					const debugState = agent
+						.getBehavior()
+						.getDeepDebugSessionState();
+					logger.info(`Conversation state retrieved for ${state.id}`);
+                    sendToConnection(connection, WebSocketMessageResponses.CONVERSATION_STATE, {
                         state,
                         deepDebugSession: debugState
                     });

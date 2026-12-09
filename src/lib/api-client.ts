@@ -15,6 +15,7 @@ import type{
 	AppDetailsData,
 	AppStarToggleData,
 	GitCloneTokenData,
+	PreviewTokenData,
 	UserAppsData,
 	ProfileUpdateData,
 	UserStatsData,
@@ -44,11 +45,14 @@ import type{
 	App,
 	ActiveSessionsData,
 	ApiKeysData,
+	LinkedIdentitiesData,
 	LoginResponseData,
 	RegisterResponseData,
 	ProfileResponseData,
 	AuthProvidersResponseData,
 	CsrfTokenResponseData,
+	CloudflareConnectRequestData,
+	CloudflareConnectResponseData,
 	OAuthProvider,
 	CodeGenArgs,
 	AgentPreviewResponse,
@@ -57,6 +61,10 @@ import type{
 	CapabilitiesData,
 	VaultConfigResponse,
 	VaultStatusResponse,
+	ListAppTablesResponse,
+	QueryAppTableResponse,
+	WipeAppDatabaseResponse,
+	ListAppBranchesResponse,
 } from '@/api-types';
 import {
 	RateLimitExceededError,
@@ -152,6 +160,7 @@ class ApiClient {
 	private baseUrl: string;
 	private defaultHeaders: Record<string, string>;
 	private csrfTokenInfo: CSRFTokenInfo | null = null;
+	private csrfTokenPromise: Promise<boolean> | null = null;
 
 	constructor(config: ApiClientConfig = {}) {
 		this.baseUrl = config.baseUrl || '';
@@ -164,7 +173,7 @@ class ApiClient {
 	/**
 	 * Get authentication headers for API requests
 	 */
-	private getAuthHeaders(): Record<string, string> {
+	private async getAuthHeaders(): Promise<Record<string, string>> {
 		const headers: Record<string, string> = {};
 
 		// Add session token for anonymous users if not authenticated
@@ -179,6 +188,9 @@ class ApiClient {
 			headers['X-CSRF-Token'] = this.csrfTokenInfo.token;
 		}
 
+		// The Cloudflare OAuth token lives in an HttpOnly cookie. The browser
+		// attaches it automatically on same-origin requests; there is nothing
+		// for the API client to add.
 		return headers;
 	}
 
@@ -186,12 +198,22 @@ class ApiClient {
 	 * Fetch CSRF token from server with expiration handling
 	 */
 	private async fetchCsrfToken(): Promise<boolean> {
+		if (this.csrfTokenPromise) return this.csrfTokenPromise;
+		this.csrfTokenPromise = this.fetchCsrfTokenUncached();
+		try {
+			return await this.csrfTokenPromise;
+		} finally {
+			this.csrfTokenPromise = null;
+		}
+	}
+
+	private async fetchCsrfTokenUncached(): Promise<boolean> {
 		try {
 			const response = await fetch(`${this.baseUrl}/api/auth/csrf-token`, {
 				method: 'GET',
 				credentials: 'include',
 			});
-			
+
 			if (response.ok) {
 				const data: ApiResponse<CsrfTokenResponseData> = await response.json();
 				if (data.data?.token) {
@@ -234,12 +256,12 @@ class ApiClient {
 		if (!['POST', 'PUT', 'DELETE', 'PATCH'].includes(method.toUpperCase())) {
 			return true;
 		}
-		
+
 		// Fetch new token if none exists or current one is expired
 		if (!this.csrfTokenInfo || this.isCSRFTokenExpired()) {
 			return await this.fetchCsrfToken();
 		}
-		
+
 		return true;
 	}
 
@@ -309,7 +331,7 @@ class ApiClient {
         noToast: boolean = false,
 	): Promise<{ response: Response; data: ApiResponse<T> | null }> {
 		this.ensureSessionToken();
-		
+
 		if (!await this.ensureCsrfToken(options.method || 'GET')) {
 			throw new ApiError(
 				500,
@@ -320,11 +342,12 @@ class ApiClient {
 		}
 
 		const url = `${this.baseUrl}${endpoint}`;
+		const authHeaders = await this.getAuthHeaders();
 		const config: RequestInit = {
 			method: options.method || 'GET',
 			headers: {
 				...this.defaultHeaders,
-				...this.getAuthHeaders(),
+				...authHeaders,
 				...options.headers,
 			},
 			credentials: options.credentials || 'include',
@@ -339,15 +362,19 @@ class ApiClient {
 
 		try {
 			const response = await fetch(url, config);
-			
+
 			// For streaming responses, skip JSON parsing if response is ok
 			if (options.skipJsonParsing && response.ok) {
 				return { response, data: null };
 			}
-			
+
 			const data = await response.json() as ApiResponse<T>;
 
 			if (!response.ok) {
+                // Token refresh happens transparently on the backend via the
+                // HttpOnly cookie. A 401 here means the cookie is gone or the
+                // session itself is invalid - no client-side refresh to attempt.
+
                 if (
                     response.status === 401 &&
                     globalAuthModalTrigger &&
@@ -359,18 +386,19 @@ class ApiClient {
 
                 const errorData = data.error;
                 if (errorData && errorData.type) {
-                       // Send a toast notification for typed errors
+                    if (
+                        errorData.type === SecurityErrorType.CSRF_VIOLATION &&
+                        response.status === 403 &&
+                        !isRetry
+                    ) {
+                        this.csrfTokenInfo = null;
+                        return this.requestRaw(endpoint, options, true, noToast);
+                    }
                     if (!noToast) {
                         toast.error(errorData.message);
                     }
                     switch (errorData.type) {
                         case SecurityErrorType.CSRF_VIOLATION:
-                            // Handle CSRF failures with retry
-                            if (response.status === 403 && !isRetry) {
-                                // Clear expired token and retry with fresh one
-                                this.csrfTokenInfo = null;
-                                return this.requestRaw(endpoint, options, true);
-                            }
                             break;
                         case SecurityErrorType.RATE_LIMITED:
                             // Handle rate limiting
@@ -381,7 +409,6 @@ class ApiClient {
                             throw new SecurityError(errorData.type, errorData.message);
                         }
                     }
-                    console.log("Came here");
 
                     throw new ApiError(
                         response.status,
@@ -552,6 +579,18 @@ class ApiClient {
 		});
 	}
 
+	/**
+	 * Generate a short-lived owner-preview token so the owner can open a
+	 * private deployed app's URL on a preview subdomain.
+	 */
+	async generatePreviewToken(
+		appId: string,
+	): Promise<ApiResponse<PreviewTokenData>> {
+		return this.request<PreviewTokenData>(`/api/apps/${appId}/preview-token`, {
+			method: 'POST',
+		});
+	}
+
 	// /**
 	//  * Fork an app
 	//  */
@@ -601,14 +640,29 @@ class ApiClient {
 				false,
 				true,
 			);
-			
+
 			// Check if response is ok
 			if (!response.ok) {
+				// Check if this is a usage limit error
+				if (response.status === 429 && data?.error?.errorType === 'USAGE_LIMIT_EXCEEDED') {
+					// Emit custom event for usage limit exceeded
+					window.dispatchEvent(new CustomEvent('usage-limit-exceeded', {
+						detail: {
+							message: data.error.message,
+							exceededLimits: data.error.exceededLimits,
+							hasUserToken: data.error.hasUserToken,
+						}
+					}));
+
+					const errorMessage = data.error.message || 'Free tier limits exceeded';
+					throw new Error(errorMessage);
+				}
+
 				// Parse error response if available
 				const errorMessage = data?.error?.message || `Agent creation failed with status: ${response.status}`;
 				throw new Error(errorMessage);
 			}
-			
+
 			return {
 				success: true,
 				stream: response
@@ -617,7 +671,7 @@ class ApiClient {
 			// Handle any network or parsing errors
 			const errorMessage = error instanceof Error ? error.message : 'Failed to create agent session';
 			toast.error(errorMessage);
-			
+
             throw new Error(errorMessage);
 		}
 	}
@@ -646,7 +700,7 @@ class ApiClient {
 	 * Get user statistics
 	 */
 	async getUserStats(): Promise<ApiResponse<UserStatsData>> {
-		return this.request<UserStatsData>('/api/stats/user');
+		return this.request<UserStatsData>('/api/stats');
 	}
 
 	/**
@@ -950,7 +1004,7 @@ class ApiClient {
 		description?: string;
 		isPrivate?: boolean;
 		agentId: string;
-	}): Promise<ApiResponse<{ 
+	}): Promise<ApiResponse<{
 		authUrl?: string;
 		success?: boolean;
 		repositoryUrl?: string;
@@ -1009,6 +1063,84 @@ class ApiClient {
 	): Promise<ApiResponse<AgentPreviewResponse>> {
 		return this.request<AgentPreviewResponse>(
 			`/api/agent/${agentId}/preview`,
+		);
+	}
+
+	// ===============================
+	// App Database (DB tab) API
+	// ===============================
+
+	/**
+	 * List tables in the generated app's Durable Object SQLite storage
+	 * for the current branch.
+	 */
+	async listAppTables(
+		agentId: string,
+		branch?: string,
+	): Promise<ApiResponse<ListAppTablesResponse>> {
+		const params = new URLSearchParams();
+		if (branch) params.set('branch', branch);
+		const qs = params.toString();
+		return this.request<ListAppTablesResponse>(
+			`/api/agent/${agentId}/db/tables${qs ? `?${qs}` : ''}`,
+		);
+	}
+
+	/**
+	 * List the branches of the app's workspace repo (for the Repo tab's
+	 * branch selector). Read-only.
+	 */
+	async listAppBranches(
+		agentId: string,
+	): Promise<ApiResponse<ListAppBranchesResponse>> {
+		return this.request<ListAppBranchesResponse>(
+			`/api/agent/${agentId}/branches`,
+		);
+	}
+
+	/**
+	 * Read rows from a table inside the App's DO. Paginated, read-only.
+	 */
+	async queryAppTable(
+		agentId: string,
+		args: {
+			table: string;
+			limit?: number;
+			offset?: number;
+			orderBy?: string;
+			orderDir?: 'asc' | 'desc';
+			branch?: string;
+		},
+	): Promise<ApiResponse<QueryAppTableResponse>> {
+		const params = new URLSearchParams();
+		params.set('table', args.table);
+		if (args.limit !== undefined) params.set('limit', String(args.limit));
+		if (args.offset !== undefined) params.set('offset', String(args.offset));
+		if (args.orderBy) params.set('orderBy', args.orderBy);
+		if (args.orderDir) params.set('orderDir', args.orderDir);
+		if (args.branch) params.set('branch', args.branch);
+		return this.request<QueryAppTableResponse>(
+			`/api/agent/${agentId}/db/query?${params.toString()}`,
+		);
+	}
+
+	/**
+	 * Drop every user table inside the App's Durable Object. The next
+	 * request to the App recreates whatever schema its startup `CREATE
+	 * TABLE IF NOT EXISTS` defines.
+	 */
+	async wipeAppDatabase(
+		agentId: string,
+		opts: { branch?: string } = {},
+	): Promise<ApiResponse<WipeAppDatabaseResponse>> {
+		const body: Record<string, unknown> = {};
+		if (opts.branch) body.branch = opts.branch;
+		return this.request<WipeAppDatabaseResponse>(
+			`/api/agent/${agentId}/db/wipe`,
+			{
+				method: 'POST',
+				body: JSON.stringify(body),
+			},
 		);
 	}
 
@@ -1118,34 +1250,6 @@ class ApiClient {
 	}
 
 	/**
-	 * Verify email with OTP
-	 */
-	async verifyEmail(data: {
-		email: string;
-		otp: string;
-	}): Promise<ApiResponse<LoginResponseData>> {
-		return this.request<LoginResponseData>('/api/auth/verify-email', {
-			method: 'POST',
-			body: data,
-		});
-	}
-
-	/**
-	 * Resend verification OTP
-	 */
-	async resendVerificationOtp(
-		email: string,
-	): Promise<ApiResponse<{ message: string }>> {
-		return this.request<{ message: string }>(
-			'/api/auth/resend-verification',
-			{
-				method: 'POST',
-				body: { email },
-			},
-		);
-	}
-
-	/**
 	 * Get CSRF token
 	 */
 	async getCsrfToken(): Promise<ApiResponse<CsrfTokenResponseData>> {
@@ -1189,6 +1293,98 @@ class ApiClient {
 
 		// Redirect to OAuth provider
 		window.location.href = oauthUrl.toString();
+	}
+
+	/**
+	 * Get the current user's linked OAuth identities
+	 */
+	async getLinkedIdentities(): Promise<ApiResponse<LinkedIdentitiesData>> {
+		return this.request<LinkedIdentitiesData>('/api/auth/identities');
+	}
+
+	/**
+	 * Unlink an OAuth provider from the current user
+	 */
+	async unlinkProvider(
+		provider: OAuthProvider,
+	): Promise<ApiResponse<{ message: string }>> {
+		return this.request<{ message: string }>(
+			`/api/auth/identities/${provider}`,
+			{
+				method: 'DELETE',
+			},
+		);
+	}
+
+	/**
+	 * Initiate an authenticated account-link flow (redirects to provider)
+	 */
+	initiateProviderLink(provider: OAuthProvider): void {
+		const linkUrl = new URL(
+			`/api/auth/link/${provider}`,
+			window.location.origin,
+		);
+		window.location.href = linkUrl.toString();
+	}
+
+	// ===============================
+	// Usage Limits API Methods
+	// ===============================
+
+	/**
+	 * Get user's usage limits and Cloudflare credits
+	 */
+	async getLimitsUsage(): Promise<ApiResponse<any>> {
+		return this.request<any>('/api/limits/usage');
+	}
+
+	// ===============================
+	// Cloudflare Account API Methods
+	// ===============================
+
+	/**
+	 * Set user's selected Cloudflare account and gateway
+	 */
+	async setCloudflareSelection(accountId: string, gatewayId: string): Promise<ApiResponse<{ message: string }>> {
+		return this.request<{ message: string }>('/api/cloudflare/selection', {
+			method: 'PUT',
+			body: { accountId, gatewayId },
+		});
+	}
+
+	async connectCloudflare(returnUrl?: string): Promise<ApiResponse<CloudflareConnectResponseData>> {
+		const body: CloudflareConnectRequestData = { returnUrl };
+		return this.request<CloudflareConnectResponseData>('/api/cloudflare/connect', {
+			method: 'POST',
+			body,
+		}, true);
+	}
+
+	/**
+	 * Disconnect the user's Cloudflare OAuth session by clearing the HttpOnly
+	 * token cookie on the server.
+	 */
+	async disconnectCloudflare(): Promise<ApiResponse<{ message: string }>> {
+		return this.request<{ message: string }>('/api/cloudflare/connection', {
+			method: 'DELETE',
+		});
+	}
+
+	/**
+	 * Get the user's resolved AI Gateway usage preference.
+	 */
+	async getAiGatewayPreference(): Promise<ApiResponse<{ enabled: boolean; isExplicit: boolean }>> {
+		return this.request<{ enabled: boolean; isExplicit: boolean }>('/api/cloudflare/ai-gateway-preference');
+	}
+
+	/**
+	 * Set whether the user's own AI Gateway is used for inference.
+	 */
+	async setAiGatewayPreference(enabled: boolean): Promise<ApiResponse<{ enabled: boolean; isExplicit: boolean }>> {
+		return this.request<{ enabled: boolean; isExplicit: boolean }>('/api/cloudflare/ai-gateway-preference', {
+			method: 'PUT',
+			body: { enabled },
+		});
 	}
 }
 

@@ -13,6 +13,10 @@
 	],
 	"compilerOptions": {
 		"composite": true,
+		"paths": {
+			"shared/*": ["./shared/*"],
+			"worker/*": ["./worker/*"]
+		},
 		"types": [
 			"./worker-configuration.d.ts"
 		]

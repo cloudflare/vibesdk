@@ -11,6 +11,7 @@ import { buildToolCallRenderer } from '../../operations/UserConversationProcesso
 import { PhaseGenerationOperation } from '../../operations/PhaseGeneration';
 import { FastCodeFixerOperation } from '../../operations/PostPhaseCodeFixer';
 import { customizeTemplateFiles, generateProjectName } from '../../utils/templateCustomizer';
+import { deriveShortTitle } from '../../utils/titleGenerator';
 import { IdGenerator } from '../../utils/idGenerator';
 import { generateNanoId } from '../../../utils/idGenerator';
 import { BaseCodingBehavior, BaseCodingOperations } from './base';
@@ -33,6 +34,8 @@ interface AgenticOperations extends BaseCodingOperations {
  */
 export class AgenticCodingBehavior extends BaseCodingBehavior<AgenticState> implements ICodingAgent {
     protected static readonly PROJECT_NAME_PREFIX_MAX_LENGTH = 20;
+
+    override getBehavior(): 'agentic' { return 'agentic'; }
 
     protected operations: AgenticOperations = {
         regenerateFile: new FileRegenerationOperation(),
@@ -75,7 +78,7 @@ export class AgenticCodingBehavior extends BaseCodingBehavior<AgenticState> impl
             projectName,
             query,
             blueprint: {
-                title: baseName,
+                title: deriveShortTitle(baseName),
                 projectName,
                 description: query,
                 colorPalette: ['#1e1e1e'],
@@ -363,6 +366,14 @@ export class AgenticCodingBehavior extends BaseCodingBehavior<AgenticState> impl
                         message: chunk,
                         conversationId: aiConversationId,
                         isStreaming: true
+                    });
+                },
+                reasoningCb: (delta: string) => {
+                    this.broadcast(WebSocketMessageResponses.CONVERSATION_RESPONSE, {
+                        message: '',
+                        conversationId: aiConversationId,
+                        isStreaming: true,
+                        reasoning: { delta },
                     });
                 },
                 toolRenderer: toolCallRenderer,

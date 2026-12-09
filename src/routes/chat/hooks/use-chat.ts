@@ -12,6 +12,7 @@ import {
 	type BehaviorType,
 	type FileType,
 	type TemplateDetails,
+	type CloudflareDeploymentErrorCode,
 	getBehaviorTypeForProject,
 } from '@/api-types';
 import {
@@ -23,11 +24,12 @@ import { logger } from '@/utils/logger';
 import { mergeFiles } from '@/utils/file-helpers';
 import { apiClient } from '@/lib/api-client';
 import { appEvents } from '@/lib/app-events';
-import { createWebSocketMessageHandler, type HandleMessageDeps } from '../utils/handle-websocket-message';
-import { isConversationalMessage, addOrUpdateMessage, createUserMessage, handleRateLimitError, createAIMessage, type ChatMessage } from '../utils/message-helpers';
+import { createWebSocketMessageHandler, type HandleMessageDeps, type BackendErrorDialogState } from '../utils/handle-websocket-message';
+import { isConversationalMessage, addOrUpdateMessage, createUserMessage, handleRateLimitError, createAIMessage, type ChatMessage, type ClarifyingQuestion } from '../utils/message-helpers';
 import { sendWebSocketMessage } from '../utils/websocket-helpers';
 import { initialStages as defaultStages, updateStage as updateStageHelper } from '../utils/project-stage-helpers';
 import type { ProjectStage } from '../utils/project-stage-helpers';
+import { useLimitsContext } from '@/contexts/limits-context';
 
 export type Edit = Omit<CodeFixEdits, 'type'>;
 
@@ -51,21 +53,32 @@ export function useChat({
 	query: userQuery,
 	images: userImages,
 	projectType = 'app',
+	behaviorType: explicitBehaviorType,
+	autoStart = true,
 	onDebugMessage,
 	onTerminalMessage,
-	onVaultUnlockRequired,
+	onCloudflareDeployGate,
 }: {
 	chatId?: string;
 	query: string | null;
 	images?: ImageAttachment[];
 	projectType?: ProjectType;
+	behaviorType?: BehaviorType;
+	/**
+	 * Whether a brand-new session may be created automatically on mount.
+	 * In-app navigation (e.g. the home prompt box) sets this true. Sessions
+	 * opened from an external/pasted link leave it false so the query — which
+	 * is interpolated into the LLM system prompt — requires an explicit user
+	 * gesture before it runs, preventing zero-click prompt injection.
+	 */
+	autoStart?: boolean;
 	onDebugMessage?: (type: 'error' | 'warning' | 'info' | 'websocket', message: string, details?: string, source?: string, messageType?: string, rawMessage?: unknown) => void;
 	onTerminalMessage?: (log: { id: string; content: string; type: 'command' | 'stdout' | 'stderr' | 'info' | 'error' | 'warn' | 'debug'; timestamp: number; source?: string }) => void;
-	onVaultUnlockRequired?: (reason: string) => void;
+	onCloudflareDeployGate?: (code: CloudflareDeploymentErrorCode) => void;
 }) {
-	// Derive initial behavior type from project type using feature system
+	// Derive initial behavior type from explicit override or project type using feature system
 	const getInitialBehaviorType = (): BehaviorType => {
-		return getBehaviorTypeForProject(projectType);
+		return explicitBehaviorType ?? getBehaviorTypeForProject(projectType);
 	};
 
 	const connectionStatus = useRef<'idle' | 'connecting' | 'connected' | 'failed' | 'retrying'>('idle');
@@ -88,9 +101,15 @@ export function useChat({
 		((wsUrl: string, disableGenerate: boolean, reason: string) => void) | null
 	>(null);
 	const [chatId, setChatId] = useState<string>();
-	const [messages, setMessages] = useState<ChatMessage[]>([
-		createAIMessage('main', 'Thinking...', true),
-	]);
+	// Phasic/agentic flows show a placeholder "Thinking..." message until
+	// the backend streams the first phase. The think behavior streams the user's
+	// prompt and the assistant reply directly, so the placeholder would
+	// linger forever; start with an empty thread for that behavior.
+	const [messages, setMessages] = useState<ChatMessage[]>(
+		getInitialBehaviorType() === 'think'
+			? []
+			: [createAIMessage('main', 'Thinking...', true)],
+	);
 
 	const [bootstrapFiles, setBootstrapFiles] = useState<FileType[]>([]);
 	const [blueprint, setBlueprint] = useState<BlueprintType>();
@@ -99,6 +118,17 @@ export function useChat({
 	const [behaviorType, setBehaviorType] = useState<BehaviorType>(getInitialBehaviorType());
 	const [internalProjectType, setInternalProjectType] = useState<ProjectType>(projectType);
 	const [templateDetails, setTemplateDetails] = useState<TemplateDetails | null>(null);
+	// Gate for externally-sourced new sessions: true while awaiting the user's
+	// explicit confirmation before the query is sent to the agent.
+	const [awaitingStartConfirmation, setAwaitingStartConfirmation] = useState(false);
+	const startConfirmedRef = useRef(false);
+	const [startTrigger, setStartTrigger] = useState(0);
+
+	const confirmStart = useCallback(() => {
+		startConfirmedRef.current = true;
+		setAwaitingStartConfirmation(false);
+		setStartTrigger((n) => n + 1);
+	}, []);
 
 	const [websocket, setWebsocket] = useState<WebSocket>();
 
@@ -106,6 +136,9 @@ export function useChat({
 	const [isBootstrapping, setIsBootstrapping] = useState(true);
 
 	const [projectStages, setProjectStages] = useState<ProjectStage[]>(defaultStages);
+
+	// Get refetch function from limits context for usage updates
+	const { refetch: refetchLimits } = useLimitsContext();
 
 	// New state for phase timeline tracking
 	const [phaseTimeline, setPhaseTimeline] = useState<PhaseTimelineItem[]>([]);
@@ -143,8 +176,16 @@ export function useChat({
 	// Preview refresh state - triggers preview reload after deployment
 	const [shouldRefreshPreview, setShouldRefreshPreview] = useState(false);
 	
+	// Backend error dialog state - for showing limit errors with CTAs
+	const [backendErrorDialog, setBackendErrorDialog] = useState<BackendErrorDialogState>({
+		isOpen: false
+	});
+	
 	// Track whether we've completed initial state restoration to avoid disrupting active sessions
 	const [isInitialStateRestored, setIsInitialStateRestored] = useState(false);
+
+	// Pending clarifying questions surfaced by the agent's `ask_questions` tool.
+	const [clarifyingQuestions, setClarifyingQuestions] = useState<ClarifyingQuestion[] | null>(null);
 
 	const updateStage = useCallback(
 		(stageId: ProjectStage['id'], data: Partial<Omit<ProjectStage, 'id'>>) => {
@@ -179,6 +220,31 @@ export function useChat({
 
 	const sendUserMessage = useCallback((message: string) => {
 		setMessages(prev => [...prev, createUserMessage(message)]);
+	}, []);
+
+	const submitClarifyingAnswers = useCallback((answers: { question: string; selected: string[]; custom: string }[]) => {
+		if (!websocket) return;
+
+		const lines = answers
+			.map((a) => {
+				const parts = [...a.selected];
+				if (a.custom.trim()) parts.push(a.custom.trim());
+				if (parts.length === 0) return null;
+				return `Q: ${a.question}\nA: ${parts.join(', ')}`;
+			})
+			.filter((s): s is string => typeof s === 'string')
+			.join('\n\n');
+
+		if (!lines) return;
+
+		const message = `Here are my answers:\n\n${lines}`;
+		sendWebSocketMessage(websocket, 'user_suggestion', { message });
+		sendUserMessage(message);
+		setClarifyingQuestions(null);
+	}, [websocket, sendUserMessage]);
+
+	const dismissClarifyingQuestions = useCallback(() => {
+		setClarifyingQuestions(null);
 	}, []);
 
 	const loadBootstrapFiles = useCallback((files: FileType[]) => {
@@ -221,6 +287,8 @@ export function useChat({
 			setBehaviorType,
 			setInternalProjectType,
 			setTemplateDetails,
+			setBackendErrorDialog,
+			setClarifyingQuestions,
 			// Current state
 			isInitialStateRestored,
 			blueprint,
@@ -237,9 +305,10 @@ export function useChat({
 			updateStage,
 			sendMessage,
 			loadBootstrapFiles,
+			refetchLimits,
 			onDebugMessage,
 			onTerminalMessage,
-			onVaultUnlockRequired,
+			onCloudflareDeployGate,
 			clearDeploymentTimeout,
 			onPresentationFileEvent: (evt) => {
 				if (!evt.path.includes('/slides/')) return;
@@ -261,16 +330,18 @@ export function useChat({
 			updateStage,
 			sendMessage,
 			loadBootstrapFiles,
+			refetchLimits,
 			onDebugMessage,
 			onTerminalMessage,
-			onVaultUnlockRequired,
+			onCloudflareDeployGate,
 			clearDeploymentTimeout,
+			setClarifyingQuestions,
 		],
 	);
 
 	// WebSocket connection with retry logic
 	const connectWithRetry = useCallback(
-		(
+		async (
 			wsUrl: string,
 			{ disableGenerate = false, isRetry = false }: { disableGenerate?: boolean; isRetry?: boolean } = {},
 		) => {
@@ -455,6 +526,14 @@ export function useChat({
 						return;
 					}
 
+					// Gate externally-sourced sessions: the query feeds the agent's
+					// system prompt, so require an explicit user gesture before it
+					// runs when the session was not started from in-app navigation.
+					if (!autoStart && !startConfirmedRef.current) {
+						setAwaitingStartConfirmation(true);
+						return;
+					}
+
 					// Prevent duplicate session creation on rerenders while streaming
 					connectionStatus.current = 'connecting';
 
@@ -462,6 +541,7 @@ export function useChat({
 					const response = await apiClient.createAgentSession({
 						query: userQuery,
 						projectType,
+						behaviorType: explicitBehaviorType,
 						images: userImages, // Pass images from URL params for multi-modal blueprint
 					});
 
@@ -566,10 +646,15 @@ export function useChat({
 					connectionStatus.current = 'connecting';
 
 					setIsBootstrapping(false);
-					// Show starting message with thinking indicator
-					setMessages(() => [
-						createAIMessage('fetching-chat', 'Starting from where you left off...', true)
-					]);
+					// Show a thinking placeholder while we fetch the agent
+					// summary. The think behavior rehydrates from the ThinkAgent DO via
+					// `GET_CONVERSATION_STATE`, which produces the real
+					// thread directly — no placeholder is needed there.
+					if (getBehaviorTypeForProject(projectType) !== 'think') {
+						setMessages(() => [
+							createAIMessage('fetching-chat', 'Starting from where you left off...', true),
+						]);
+					}
 
 					// Fetch existing agent connection details
 					const response = await apiClient.connectToAgent(urlChatId);
@@ -605,6 +690,7 @@ export function useChat({
 		init();
 	}, [
 		projectType,
+		explicitBehaviorType,
 		connectWithRetry,
 		loadBootstrapFiles,
 		onDebugMessage,
@@ -613,6 +699,8 @@ export function useChat({
 		urlChatId,
 		userImages,
 		userQuery,
+		autoStart,
+		startTrigger,
 	]);
 
     // Mount/unmount: enable/disable reconnection and clear pending retries
@@ -676,18 +764,21 @@ export function useChat({
 		sendWebSocketMessage(websocket, 'resume_generation');
 	}, [websocket]);
 
-	const handleDeployToCloudflare = useCallback(async (instanceId: string) => {
+	const handleDeployToCloudflare = useCallback(async (
+		instanceId: string,
+		target: 'platform' | 'user' = 'platform',
+	) => {
 		try {
 			// Send deployment command via WebSocket instead of HTTP request
-			if (sendWebSocketMessage(websocket, 'deploy', { instanceId })) {
-				logger.debug('Deployment WebSocket message sent:', instanceId);
+			if (sendWebSocketMessage(websocket, 'deploy', { instanceId, target })) {
+				logger.debug('🚀 Deployment WebSocket message sent:', instanceId);
 
 				// Clear any existing deployment timeout
 				if (deploymentTimeoutRef.current) {
 					clearTimeout(deploymentTimeoutRef.current);
 					deploymentTimeoutRef.current = null;
 				}
-
+				
 				// Set 1-minute timeout for deployment
 				deploymentTimeoutRef.current = setTimeout(() => {
 					if (isDeploying) {
@@ -775,5 +866,15 @@ export function useChat({
 		projectType: internalProjectType,
 		templateDetails,
 		allFiles,
+		// Backend error dialog state
+		backendErrorDialog,
+		setBackendErrorDialog,
+		// Externally-sourced session start gate
+		awaitingStartConfirmation,
+		confirmStart,
+		// Clarifying questions popup state
+		clarifyingQuestions,
+		submitClarifyingAnswers,
+		dismissClarifyingQuestions,
 	};
 }

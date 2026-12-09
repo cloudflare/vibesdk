@@ -12,6 +12,7 @@ export enum SecurityErrorType {
     RATE_LIMITED = 'RATE_LIMITED',
     INVALID_INPUT = 'INVALID_INPUT',
     CSRF_VIOLATION = 'CSRF_VIOLATION',
+    CONFLICT = 'CONFLICT',
 }
 
 /**
@@ -56,5 +57,27 @@ export class RateLimitExceededError extends SecurityError {
             error.period,
             error.suggestions
         );
+    }
+}
+
+/**
+ * Usage limit exceeded error for free tier limits
+ */
+export class UsageLimitExceededError extends Error {
+    constructor(
+        message: string,
+        public exceededLimits: Array<{
+            type: string;
+            window: string;
+            current: number;
+            max: number;
+            percentUsed: number;
+            /** ISO timestamp when this limit window resets (if known). */
+            resetAt?: string;
+        }>,
+        public hasUserToken: boolean = false
+    ) {
+        super(message);
+        this.name = 'UsageLimitExceededError';
     }
 }

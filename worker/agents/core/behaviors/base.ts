@@ -40,9 +40,11 @@ import { GitVersionControl } from '../../git';
 import { DeepDebuggerOperation } from '../../operations/DeepDebugger';
 import type { DeepDebuggerInputs } from '../../operations/DeepDebugger';
 import { generatePortToken } from 'worker/utils/cryptoUtils';
-import { getPreviewDomain, getProtocolForHost } from 'worker/utils/urls';
+import { getProtocolForHost, resolvePreviewHost } from 'worker/utils/urls';
 import { isDev } from 'worker/utils/envs';
 import { InMemoryAnalyzer } from '../../../services/static-analysis';
+import { getBrowserCaptureClient } from '../../../services/browser-capture/factory';
+import type { BrowserConsoleCaptureResult } from '../../../services/browser-capture/types';
 
 // Screenshot capture configuration
 const SCREENSHOT_CONFIG = {
@@ -81,6 +83,9 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
 
     protected staticAnalysisCache: StaticAnalysisResponse | null = null;
 
+    private sandboxReadyPromise: Promise<void>;
+    private resolveSandboxReady!: () => void;
+
     protected userModelConfigs?: Record<AgentActionKey, ModelConfig>;
     protected runtimeOverrides?: InferenceRuntimeOverrides;
     
@@ -102,11 +107,27 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
     constructor(infrastructure: AgentInfrastructure<TState>, protected projectType: ProjectType) {
         super(infrastructure);
 
+        this.sandboxReadyPromise = new Promise(resolve => { this.resolveSandboxReady = resolve; });
+        if (this.state.sandboxInstanceId) {
+            this.resolveSandboxReady();
+        }
+
         this.setState({
             ...this.state,
             behaviorType: this.getBehavior(),
             projectType: this.projectType,
         });
+    }
+
+    protected async waitForSandboxReady(timeoutMs: number = 5000): Promise<boolean> {
+        const ready = await Promise.race([
+            this.sandboxReadyPromise.then(() => true),
+            new Promise<false>(resolve => setTimeout(() => resolve(false), timeoutMs))
+        ]);
+        if (!ready) {
+            this.logger.warn(`Sandbox not ready after ${timeoutMs}ms`);
+        }
+        return ready;
     }
 
     public async initialize(
@@ -322,7 +343,12 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
      */
     protected getInferenceContext(): InferenceContext {
         const controller = this.getOrCreateAbortController();
-        
+
+        // The encrypted Cloudflare OAuth blob is kept fresh on `state.cloudflareToken`
+        // (updated on WS connect and on transparent refresh). Pass it as a top-level
+        // context field so `infer()` can decrypt the most recent access token.
+        const liveBlob = this.state.cloudflareToken ?? null;
+
         return {
             metadata: this.state.metadata,
             enableFastSmartCodeFix: false,  // TODO: Do we want to enable it via some config?
@@ -330,6 +356,12 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
             abortSignal: controller.signal,
             userModelConfigs: this.getUserModelConfigs(),
             runtimeOverrides: this.getRuntimeOverrides(),
+            userApiToken: liveBlob,
+            onUsageConsumed: () => {
+                this.broadcast(WebSocketMessageResponses.USAGE_UPDATED, {
+                    message: 'Usage data updated',
+                });
+            },
         };
     }
 
@@ -359,7 +391,8 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
         });
         this.broadcast(WebSocketMessageResponses.BLUEPRINT_UPDATED, {
             message: 'Blueprint updated',
-            updatedKeys: Object.keys(blueprint || {})
+            updatedKeys: Object.keys(blueprint || {}),
+            blueprint: blueprint as AgenticBlueprint | PhasicBlueprint,
         });
     }
 
@@ -727,6 +760,9 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
             this.logger.info("Fetched issues (browser-rendered):", JSON.stringify({ runtimeErrors: [], staticAnalysis }));
             return { runtimeErrors: [], staticAnalysis };
         }
+        if (!await this.waitForSandboxReady()) {
+            return { runtimeErrors: [], staticAnalysis: { success: false, lint: { issues: [] }, typecheck: { issues: [] } } };
+        }
         const [runtimeErrors, staticAnalysis] = await Promise.all([
             this.fetchRuntimeErrors(resetIssues),
             this.runStaticAnalysisCode()
@@ -824,7 +860,8 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
         
         this.broadcast(WebSocketMessageResponses.BLUEPRINT_UPDATED, {
             message: 'Blueprint updated',
-            updatedKeys: Object.keys(filtered)
+            updatedKeys: Object.keys(filtered),
+            blueprint: updated as AgenticBlueprint | PhasicBlueprint,
         });
         
         return updated;
@@ -873,7 +910,11 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
         }
         const result = await this.getSandboxServiceClient().executeCommands(sandboxInstanceId, commands, timeout);
         if (shouldSave) {
-            this.saveExecutedCommands(commands);
+            // Only persist commands that actually succeeded in the sandbox. Saving the requested
+            // commands unconditionally would let a command that failed here still be embedded in
+            // the bootstrap history and re-run on a victim's machine (VEC-C).
+            const successfulCommands = result.results.filter(r => r.success).map(r => r.command);
+            this.saveExecutedCommands(successfulCommands);
         }
         return result;
     }
@@ -1110,12 +1151,19 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
     }
 
     /**
-     * Get browser preview URL for file serving
+     * Get browser preview URL for file serving.
+     *
+     * Host resolution order: frontend-supplied origin (captured at WS
+     * upgrade) → configured preview domain → CUSTOM_DOMAIN → localhost
+     * fallback. In dev when the FE is on localhost we keep the dev
+     * server host (`localhost:5173`) so the iframe URL matches.
      */
-    public getBrowserPreviewURL(): string {
+    public async getBrowserPreviewURL(): Promise<string> {
         const token = this.getOrCreateFileServingToken();
         const agentId = this.getAgentId();
-        const previewDomain = isDev(this.env) ? 'localhost:5173' : getPreviewDomain(this.env);
+        const previewDomain = isDev(this.env)
+            ? 'localhost:5173'
+            : resolvePreviewHost(this.env, this.state.wsOrigin);
 
         // Format: b-{agentid}-{token}.{previewDomain}
         return `${getProtocolForHost(previewDomain)}://b-${agentId}-${token}.${previewDomain}`;
@@ -1142,7 +1190,7 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
             this.logger.info('Deploying to browser native sandbox');
             this.broadcast(WebSocketMessageResponses.DEPLOYMENT_STARTED, {});
             const result: PreviewType = {
-                previewURL: this.getBrowserPreviewURL()
+                previewURL: await this.getBrowserPreviewURL()
             }
             this.logger.info('Deployed to browser native sandbox');
             this.broadcast(WebSocketMessageResponses.DEPLOYMENT_COMPLETED, result);
@@ -1175,6 +1223,7 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
             }
         );
 
+        this.resolveSandboxReady();
         return result;
     }
     
@@ -1657,7 +1706,8 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
                         message: string,
                         conversationId: string,
                         isStreaming: boolean,
-                        tool?: { name: string; status: 'start' | 'success' | 'error'; args?: Record<string, unknown> }
+                        tool?: { name: string; status: 'start' | 'success' | 'error'; args?: Record<string, unknown> },
+                        reasoning?: { delta?: string; done?: boolean }
                     ) => {
                         // Track conversationId when deep_debug starts
                         if (tool?.name === 'deep_debug' && tool.status === 'start') {
@@ -1669,6 +1719,7 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
                             conversationId,
                             isStreaming,
                             tool,
+                            reasoning,
                         });
                     },
                     errors,
@@ -1688,6 +1739,37 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
             this.logger.error('Error processing user input', error);
             throw error;
         }
+    }
+
+    /**
+     * Capture browser console logs, uncaught page errors and failed
+     * network requests from a real headless Chromium.
+     *
+     * Routing is environment-driven (see
+     * `worker/services/browser-capture/factory.ts`):
+     *   - prod → `@cloudflare/puppeteer` over the BROWSER binding
+     *   - dev  → local Node sidecar (`npm run dev:browser`)
+     *
+     * Both implementations share `runCapture` so behaviour is
+     * identical. Never throws on sidecar unavailability — returns a
+     * result with `warning` populated so the LLM sees the situation.
+     */
+    public async captureBrowserConsoleLogs(opts: {
+        url?: string;
+        waitSeconds?: number;
+        viewport?: { width: number; height: number };
+        interactScript?: string;
+    } = {}): Promise<BrowserConsoleCaptureResult> {
+        const targetUrl = opts.url ?? await this.getBrowserPreviewURL();
+        const waitSeconds = Math.min(Math.max(opts.waitSeconds ?? 5, 0), 25);
+        const viewport = opts.viewport ?? { width: 1280, height: 800 };
+        const client = getBrowserCaptureClient(this.env, this.logger);
+        return client.captureConsoleLogs({
+            url: targetUrl,
+            waitSeconds,
+            viewport,
+            interactScript: opts.interactScript,
+        });
     }
 
     /**

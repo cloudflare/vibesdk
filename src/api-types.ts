@@ -2,7 +2,7 @@
  * Centralized API types - imports and re-exports types from worker
  * This file serves as the single source of truth for frontend-worker API communication
  */
-import { SessionResponse } from 'worker/utils/authUtils';
+import { SessionResponse } from 'worker/types/auth-types';
 import { AuthUser } from './api-types';
 
 export type { SecretTemplate } from 'worker/types/secretsTemplates';
@@ -38,7 +38,8 @@ export type {
   AppDetailsData,
   AppStarToggleData,
   GeneratedCodeFile,
-  GitCloneTokenData
+  GitCloneTokenData,
+  PreviewTokenData
 } from 'worker/api/controllers/appView/types';
 
 // User-related API Types
@@ -145,7 +146,8 @@ export type {
   CodeFixEdits,
   ModelConfigsInfoMessage,
   AgentDisplayConfig,
-  ModelConfigsInfo
+  ModelConfigsInfo,
+  CloudflareDeploymentErrorCode
 } from 'worker/api/websocketTypes';
 
 // Database/Schema Types commonly used in frontend
@@ -182,6 +184,7 @@ export type {
   BehaviorType,
   ProjectType
 } from 'worker/agents/core/types';
+export { isAgenticLikeBehavior } from 'worker/agents/core/types';
 
 export type {
   ConversationMessage,
@@ -204,6 +207,17 @@ export type {
 export type { RateLimitError } from "worker/services/rate-limit/errors";
 export type { AgentPreviewResponse, CodeGenArgs } from 'worker/api/controllers/agent/types';
 export { MAX_AGENT_QUERY_LENGTH } from 'worker/api/controllers/agent/types';
+
+// App Database (DB tab) types
+export type {
+  AppDatabaseColumn,
+  AppDatabaseTable,
+  AppDatabaseReadResult,
+  ListAppTablesResponse,
+  QueryAppTableResponse,
+  WipeAppDatabaseResponse,
+} from 'worker/api/controllers/appDatabase/types';
+export type { ListAppBranchesResponse } from 'worker/api/controllers/artifacts/types';
 export type { RateLimitErrorResponse } from 'worker/api/responses';
 export { RateLimitExceededError, SecurityError, SecurityErrorType } from '../shared/types/errors.js';
 
@@ -248,7 +262,7 @@ export type {
 } from 'worker/types/auth-types';
 export type { 
   SessionResponse 
-} from 'worker/utils/authUtils';
+} from 'worker/types/auth-types';
 
 // Auth API Response Types (using existing worker types)
 export type LoginResponseData = SessionResponse;
@@ -266,6 +280,7 @@ export interface AuthProvidersResponseData {
   providers: {
     google: boolean;
     github: boolean;
+    cloudflare: boolean;
     email: boolean;
   };
   hasOAuth: boolean;
@@ -280,6 +295,14 @@ export interface CsrfTokenResponseData {
   expiresIn?: number;
 }
 
+export interface CloudflareConnectRequestData {
+  returnUrl?: string;
+}
+
+export interface CloudflareConnectResponseData {
+  authUrl: string;
+}
+
 // Active Sessions Response - matches getUserSessions + isCurrent from controller
 export interface ActiveSessionsData {
   sessions: Array<{
@@ -289,6 +312,16 @@ export interface ActiveSessionsData {
     lastActivity: Date;
     createdAt: Date;
     isCurrent: boolean;
+  }>;
+}
+
+// Linked OAuth Identities Response - matches getLinkedIdentities controller format
+export interface LinkedIdentitiesData {
+  identities: Array<{
+    provider: string;
+    email: string | null;
+    emailVerified: boolean;
+    createdAt: Date | null;
   }>;
 }
 

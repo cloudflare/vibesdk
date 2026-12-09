@@ -14,6 +14,7 @@
  */
 
 import { execSync } from 'child_process';
+import { randomBytes } from 'crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -48,6 +49,9 @@ interface WranglerConfig {
 			disk_mb?: number;
 		} | string;
 		rollout_step_percentage?: number;
+		ssh?: {
+			enabled: boolean;
+		};
 	}>;
 	d1_databases?: Array<{
 		binding: string;
@@ -60,6 +64,10 @@ interface WranglerConfig {
 		pattern: string;
 		custom_domain: boolean;
         zone_id?: string;
+	}>;
+	artifacts?: Array<{
+		binding: string;
+		namespace: string;
 	}>;
 	vars?: {
 		TEMPLATES_REPOSITORY?: string;
@@ -97,6 +105,7 @@ class CloudflareDeploymentManager {
 	private cloudflare: Cloudflare;
 	private aiGatewayCloudflare?: Cloudflare; // Separate SDK instance for AI Gateway operations
 	private conflictingVarsForCleanup: Record<string, string> | null = null; // For signal cleanup
+	private artifactsBindingBackup: WranglerConfig['artifacts'] | null = null; // Restored after deploy when temporarily removed
 
 	constructor() {
 		this.validateEnvironment();
@@ -121,9 +130,10 @@ class CloudflareDeploymentManager {
 			
 			try {
 				// Restore conflicting vars using existing restoration method
-				if (this.conflictingVarsForCleanup) {
+				if (this.conflictingVarsForCleanup || this.artifactsBindingBackup) {
 					console.log('🔄 Restoring original wrangler.jsonc configuration...');
 					await this.restoreOriginalVars(this.conflictingVarsForCleanup);
+					this.restoreArtifactsBinding();
 				} else {
 					console.log('ℹ️  No configuration changes to restore');
 				}
@@ -778,6 +788,10 @@ class CloudflareDeploymentManager {
 
 			// Update database migration commands
 			const commandsToUpdate = ['db:migrate:local', 'db:migrate:remote'];
+			// When deploying with a non-default wrangler config (e.g. staging),
+			// the migration commands must also target that config or wrangler
+			// will look up the db binding in the default `wrangler.jsonc`.
+			const wranglerConfigArg = this.getWranglerConfigArg();
 
 			let updated = false;
 			commandsToUpdate.forEach((command) => {
@@ -785,10 +799,18 @@ class CloudflareDeploymentManager {
 					const oldCommand = packageJson.scripts[command];
 
 					// Replace any existing database name in the wrangler d1 migrations apply command
-					const newCommand = oldCommand.replace(
+					let newCommand = oldCommand.replace(
 						/wrangler d1 migrations apply [^\s]+ /,
 						`wrangler d1 migrations apply ${databaseName} `,
 					);
+
+					// Inject `--config <path>` once, if needed and not already present.
+					if (wranglerConfigArg && !/--config\s/.test(newCommand)) {
+						newCommand = newCommand.replace(
+							/wrangler d1 migrations apply [^\s]+/,
+							(match: string) => `${match}${wranglerConfigArg}`,
+						);
+					}
 
 					if (newCommand !== oldCommand) {
 						packageJson.scripts[command] = newCommand;
@@ -910,10 +932,25 @@ class CloudflareDeploymentManager {
 	};
 
 	/**
-	 * Gets the path to wrangler.jsonc
+	 * Gets the path to the wrangler config file. Honors WRANGLER_CONFIG_PATH
+	 * (relative to project root) so the same deploy script can target staging
+	 * via `wrangler.staging.jsonc`. Defaults to `wrangler.jsonc`.
 	 */
 	private getWranglerPath(): string {
-		return join(PROJECT_ROOT, 'wrangler.jsonc');
+		const override = process.env.WRANGLER_CONFIG_PATH;
+		return join(PROJECT_ROOT, override && override.trim() !== '' ? override : 'wrangler.jsonc');
+	}
+
+	/**
+	 * Builds the `--config` argument suffix for wrangler subcommands when a
+	 * non-default config path is in use. Returns an empty string for the default.
+	 */
+	private getWranglerConfigArg(): string {
+		const override = process.env.WRANGLER_CONFIG_PATH;
+		if (!override || override.trim() === '' || override === 'wrangler.jsonc') {
+			return '';
+		}
+		return ` --config ${override}`;
 	}
 
 	/**
@@ -1582,7 +1619,7 @@ class CloudflareDeploymentManager {
 		console.log('🚀 Deploying to Cloudflare Workers...');
 
 		try {
-			execSync('wrangler deploy', {
+			execSync(`wrangler deploy${this.getWranglerConfigArg()}`, {
 				stdio: 'inherit',
 				cwd: PROJECT_ROOT,
 			});
@@ -1734,21 +1771,24 @@ class CloudflareDeploymentManager {
 			'GOOGLE_CLIENT_ID',
 			'GITHUB_CLIENT_ID',
 			'GITHUB_CLIENT_SECRET',
+			'CLOUDFLARE_OAUTH_CLIENT_ID',
+			'CLOUDFLARE_OAUTH_CLIENT_SECRET',
+			'CF_OAUTH_ENCRYPTION_KEY',
 			'JWT_SECRET',
-			'WEBHOOK_SECRET',
-			'SECRETS_ENCRYPTION_KEY',
 			'SENTRY_DSN',
-			'AI_PROXY_JWT_SECRET',
 			'MAX_SANDBOX_INSTANCES',
 			'CUSTOM_DOMAIN',
 			'CUSTOM_PREVIEW_DOMAIN',
 			'SANDBOX_INSTANCE_TYPE',
 			'DISPATCH_NAMESPACE',
-			'ALLOCATION_STRATEGY',
 			'ENVIRONMENT',
 			'PLATFORM_MODEL_PROVIDERS',
-			'USE_CLOUDFLARE_IMAGES',
 		];
+
+		const generatedJwtSecret = process.env.JWT_SECRET ? undefined : randomBytes(64).toString('base64url');
+		if (generatedJwtSecret) {
+			console.log('🔐 Generated JWT_SECRET for this deployment');
+		}
 
 		const prodVarsContent: string[] = [
 			'# Production environment variables for Cloudflare Orange Build',
@@ -1759,7 +1799,7 @@ class CloudflareDeploymentManager {
 
 		// Add environment variables that are set
 		secretVars.forEach((varName) => {
-			let value = process.env[varName];
+			let value = varName === 'JWT_SECRET' ? generatedJwtSecret : process.env[varName];
 			
 			// Apply fallback logic for CLOUDFLARE_AI_GATEWAY_TOKEN
 			if (varName === 'CLOUDFLARE_AI_GATEWAY_TOKEN' && (!value || value === '')) {
@@ -1810,7 +1850,7 @@ class CloudflareDeploymentManager {
 	}
 
 	/**
-	 * Updates secrets using Wrangler (non-blocking)
+	 * Updates secrets using Wrangler (required)
 	 */
 	private async updateSecrets(): Promise<void> {
 		console.log('🔐 Updating production secrets...');
@@ -1834,19 +1874,16 @@ class CloudflareDeploymentManager {
 				return;
 			}
 
-			execSync('wrangler secret bulk .prod.vars', {
+			execSync(`wrangler secret bulk .prod.vars${this.getWranglerConfigArg()}`, {
 				stdio: 'inherit',
 				cwd: PROJECT_ROOT,
 			});
 
 			console.log('✅ Production secrets updated successfully');
 		} catch (error) {
-			// Non-blocking: Log warning but don't fail deployment
-			console.warn(
-				`⚠️  Could not update secrets: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			console.warn(
-				'   You may need to update secrets manually if required',
+			throw new DeploymentError(
+				'Failed to update Worker secrets',
+				error instanceof Error ? error : new Error(String(error)),
 			);
 		}
 	}
@@ -1859,7 +1896,7 @@ class CloudflareDeploymentManager {
 
 		try {
 			// Run the wrangler dispatch-namespace list command to test availability
-			const result = execSync('npx wrangler dispatch-namespace list', {
+			const result = execSync(`npx wrangler dispatch-namespace list${this.getWranglerConfigArg()}`, {
 				stdio: 'pipe',
 				cwd: PROJECT_ROOT,
 				encoding: 'utf8',
@@ -1896,7 +1933,7 @@ class CloudflareDeploymentManager {
 		try {
 			console.log('🔧 Commenting out dispatch_namespaces in wrangler.jsonc...');
 			
-			const wranglerPath = join(PROJECT_ROOT, 'wrangler.jsonc');
+			const wranglerPath = this.getWranglerPath();
 			const content = readFileSync(wranglerPath, 'utf-8');
 			
 			// Check if dispatch_namespaces is currently uncommented
@@ -1926,22 +1963,104 @@ class CloudflareDeploymentManager {
 		}
 	}
 
+	/**
+	 * Whether Cloudflare Artifacts should be enabled for this deployment.
+	 * Controlled by ENABLE_ARTIFACTS (env var takes priority over wrangler vars).
+	 * Cloudflare Artifacts is a closed beta; accounts without access cannot
+	 * deploy a Worker that declares the ARTIFACTS binding.
+	 */
+	private artifactsEnabled(): boolean {
+		const value = (process.env.ENABLE_ARTIFACTS ?? this.config.vars?.ENABLE_ARTIFACTS ?? '')
+			.toString()
+			.trim()
+			.toLowerCase();
+		return value === 'true';
+	}
+
+	/**
+	 * Removes the `artifacts` binding from the wrangler config before deploy
+	 * when Artifacts is not enabled. Without access to the closed beta, declaring
+	 * the binding fails `wrangler deploy` (code 10015). The binding is unused when
+	 * ENABLE_ARTIFACTS is not "true", so it is safe to drop. Backed up for restore.
+	 */
+	private removeArtifactsBindingIfDisabled(): void {
+		if (this.artifactsEnabled()) {
+			console.log('✅ ENABLE_ARTIFACTS="true" - keeping ARTIFACTS binding');
+			return;
+		}
+
+		try {
+			const { content, config } = this.readWranglerConfig();
+			if (!config.artifacts) {
+				return;
+			}
+
+			this.artifactsBindingBackup = config.artifacts;
+			const edits = modify(content, ['artifacts'], undefined, CloudflareDeploymentManager.JSONC_FORMAT_OPTIONS);
+			this.writeWranglerConfig(applyEdits(content, edits));
+			this.logSuccess('Removed ARTIFACTS binding for deploy (ENABLE_ARTIFACTS is not "true")');
+		} catch (error) {
+			this.logWarning(`Could not remove ARTIFACTS binding: ${error instanceof Error ? error.message : String(error)}`, [
+				'Continuing with deployment...'
+			]);
+		}
+	}
+
+	/**
+	 * Restores the `artifacts` binding removed by removeArtifactsBindingIfDisabled.
+	 */
+	private restoreArtifactsBinding(): void {
+		if (!this.artifactsBindingBackup) {
+			return;
+		}
+
+		try {
+			const { content } = this.readWranglerConfig();
+			const edits = modify(content, ['artifacts'], this.artifactsBindingBackup, CloudflareDeploymentManager.JSONC_FORMAT_OPTIONS);
+			this.writeWranglerConfig(applyEdits(content, edits));
+			this.logSuccess('Restored ARTIFACTS binding to wrangler config');
+		} catch (error) {
+			this.logWarning(`Could not restore ARTIFACTS binding: ${error instanceof Error ? error.message : String(error)}`, [
+				'You may need to manually restore the artifacts binding in the wrangler config'
+			]);
+		} finally {
+			this.artifactsBindingBackup = null;
+		}
+	}
+
     /**
      * Runs database migrations
      */
     private async runDatabaseMigrations(): Promise<void> {
         console.log('Running database migrations...');
+
+        // `db:generate` and `db:migrate:local` are best-effort dev conveniences.
+        // Run them independently so a local failure does NOT short-circuit the
+        // required remote migration (previously chained with `&&`, which left the
+        // deployed Worker running against an unmigrated database).
+        const runBestEffort = (label: string, command: string): void => {
+            try {
+                execSync(command, { stdio: 'inherit', cwd: PROJECT_ROOT, encoding: 'utf8' });
+            } catch (error) {
+                console.warn(
+                    `⚠️  ${label} failed (continuing): ${error instanceof Error ? error.message : String(error)}`,
+                );
+            }
+        };
+
+        runBestEffort('db:generate', 'bun run db:generate');
+        runBestEffort('db:migrate:local', 'bun run db:migrate:local');
+
+        // Remote migrations are required: deploying a Worker against a database
+        // missing schema changes causes runtime SQLITE_ERRORs (e.g. "table users
+        // has no column named ..."). Fail the deploy if they cannot be applied.
         try {
-            await execSync(
-                'bun run db:generate && bun run db:migrate:local && bun run db:migrate:remote',
-                {
-                    stdio: 'inherit',
-                    cwd: PROJECT_ROOT,
-                    encoding: 'utf8',
-                }
-            );
+            execSync('bun run db:migrate:remote', { stdio: 'inherit', cwd: PROJECT_ROOT, encoding: 'utf8' });
         } catch (error) {
-            console.warn('Database migrations failed:', error instanceof Error ? error.message : String(error));
+            throw new DeploymentError(
+                'Remote database migrations failed - the deployed Worker may be running against an unmigrated database',
+                error instanceof Error ? error : new Error(String(error)),
+            );
         }
     }
 
@@ -1973,6 +2092,9 @@ class CloudflareDeploymentManager {
 
 			console.log('   🔧 Updating container instance types');
 			this.updateContainerInstanceTypes();
+
+			console.log('   🔧 Configuring Artifacts binding');
+			this.removeArtifactsBindingIfDisabled();
 
 			console.log('✅ Configuration files updated successfully!\n');
 
@@ -2051,6 +2173,7 @@ class CloudflareDeploymentManager {
 				// Step 7: Always restore original vars (even if deployment failed)
 				console.log('\n📋 Step 7: Restoring original configuration...');
 				await this.restoreOriginalVars(conflictingVars);
+				this.restoreArtifactsBinding();
 				
 				// Clear the backup since we've restored
 				this.conflictingVarsForCleanup = null;

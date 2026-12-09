@@ -95,19 +95,21 @@ interface InferenceParamsBase {
     stream?: {
         chunk_size: number;
         onChunk: (chunk: string) => void;
+        onReasoning?: (delta: string) => void;
     };
     reasoning_effort?: ReasoningEffort;
     context: InferenceContext;
     onAssistantMessage?: (message: Message) => Promise<void>;
     completionConfig?: CompletionConfig;
+    onUsageConsumed?: () => void;
 }
 
-interface InferenceParamsStructured<T extends z.AnyZodObject> extends InferenceParamsBase {
+interface InferenceParamsStructured<T extends z.ZodObject> extends InferenceParamsBase {
     schema: T;
     format?: SchemaFormat;
 }
 
-export async function executeInference<T extends z.AnyZodObject>(
+export async function executeInference<T extends z.ZodObject>(
     params: InferenceParamsStructured<T>
 ): Promise<InferResponseObject<T>>;
 
@@ -116,7 +118,7 @@ export async function executeInference(
 ): Promise<InferResponseString>;
     
 
-export async function executeInference<T extends z.AnyZodObject>(   {
+export async function executeInference<T extends z.ZodObject>(   {
     env,
     messages,
     temperature,
@@ -177,6 +179,10 @@ export async function executeInference<T extends z.AnyZodObject>(   {
                 onAssistantMessage,
                 completionConfig,
                 runtimeOverrides: context.runtimeOverrides,
+                onUsageConsumed: context.onUsageConsumed,
+                shouldUseUserKey: context.shouldUseUserKey,
+                userApiToken: context.userApiToken,
+                userGateway: context.userGateway,
             }) : await infer({
                 env,
                 metadata: context.metadata,
@@ -192,6 +198,10 @@ export async function executeInference<T extends z.AnyZodObject>(   {
                 onAssistantMessage,
                 completionConfig,
                 runtimeOverrides: context.runtimeOverrides,
+                onUsageConsumed: context.onUsageConsumed,
+                shouldUseUserKey: context.shouldUseUserKey,
+                userApiToken: context.userApiToken,
+                userGateway: context.userGateway,
             });
             logger.info(`Successfully completed ${agentActionName} operation`);
             // console.log(result);

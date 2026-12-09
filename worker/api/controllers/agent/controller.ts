@@ -3,6 +3,7 @@ import { BaseController } from '../baseController';
 import { generateId } from '../../../utils/idGenerator';
 import { AgentState } from '../../../agents/core/state';
 import { BehaviorType, ProjectType } from '../../../agents/core/types';
+import { getBehaviorTypeForProject } from '../../../agents/core/features';
 import { getAgentStub, getTemplateForQuery } from '../../../agents';
 import {
     AgentConnectionData,
@@ -23,6 +24,9 @@ import { ImageType, uploadImage } from 'worker/utils/images';
 import { ProcessedImageAttachment } from 'worker/types/image-attachment';
 import { getTemplateImportantFiles } from 'worker/services/sandbox/utils';
 import { hasTicketParam } from '../../../middleware/auth/ticketAuth';
+import { checkUsageAndBalance, getUserGateway } from '../../../services/rate-limit/usageChecker';
+import { readTokenCookie } from '../../../utils/oauthCookie';
+import { UsageLimitExceededError } from 'shared/types/errors';
 
 const defaultCodeGenArgs: Partial<CodeGenArgs> = {
     language: 'typescript',
@@ -32,10 +36,10 @@ const defaultCodeGenArgs: Partial<CodeGenArgs> = {
 
 const resolveBehaviorType = (body: CodeGenArgs): BehaviorType => {
     if (body.behaviorType) return body.behaviorType;
-    const pt = body.projectType;
-    if (pt === 'presentation' || pt === 'workflow' || pt === 'general') return 'agentic';
-    // default (including 'app' and when projectType omitted)
-    return 'phasic';
+    // Defer to the feature-definitions registry (DEFAULT_FEATURE_DEFINITIONS)
+    // so the single source of truth for "what engine drives this project
+    // type" lives alongside the rest of the feature config.
+    return getBehaviorTypeForProject(body.projectType ?? 'app');
 };
 
 const resolveProjectType = (body: CodeGenArgs): ProjectType | 'auto' => {
@@ -123,24 +127,89 @@ export class CodingAgentController extends BaseController {
             }
 
             const runtimeOverrides = credentialsToRuntimeOverrides(body.credentials);
+            // Check usage limits BEFORE making AI calls.
+            // The encrypted blob lives in an HttpOnly cookie; read it once here so we
+            // can pass it down to the inference pipeline for BYOK decryption.
+            const userToken = readTokenCookie(request, env);
+            const limitResult = await checkUsageAndBalance(env, user.id, request, userToken);
+
+            if (!limitResult.allowed) {
+                this.logger.warn('Request blocked by usage check', {
+                    userId: user.id,
+                    reason: limitResult.reason,
+                    withinLimits: limitResult.withinLimits,
+                    hasUserToken: limitResult.hasUserToken,
+                    balance: limitResult.balance,
+                });
+                
+                const limit = limitResult.limit;
+                const current = Number.isFinite(limit)
+                    ? limit - limitResult.remaining
+                    : 0;
+                const percentUsed = Number.isFinite(limit) && limit > 0
+                    ? Math.min(100, (current / limit) * 100)
+                    : 0;
+
+                throw new UsageLimitExceededError(
+                    limitResult.reason || 'Usage limits exceeded',
+                    [{
+                        type: 'credits',
+                        window: limitResult.windowKind ?? 'rolling',
+                        current,
+                        max: limit,
+                        percentUsed,
+                        resetAt: limitResult.resetAt,
+                    }],
+                    limitResult.hasUserToken
+                );
+            }
+
+            // Get user's AI Gateway if using BYOK
+            let userGateway: { accountId: string; gatewaySlug: string } | null = null;
+            if (userToken) {
+                userGateway = await getUserGateway(env, user.id);
+            }
+
+            // If the limit check transparently refreshed the token, use the fresh blob
+            // downstream so inference decrypts to an unexpired access token.
+            const effectiveUserToken = limitResult.refreshedBlob ?? userToken;
 
             const inferenceContext = {
                 metadata: {
                     agentId: agentId,
                     userId: user.id,
+                    shouldUseUserKey: limitResult.shouldUseByok,
+                    userApiToken: effectiveUserToken,
+                    userGateway,
                 },
                 userModelConfigs,
                 runtimeOverrides,
                 enableRealtimeCodeFix: false, // This costs us too much, so disabled it for now
                 enableFastSmartCodeFix: false,
+                shouldUseUserKey: limitResult.shouldUseByok, // Use BYOK if needed
+                userApiToken: effectiveUserToken, // Encrypted blob from HttpOnly cookie (for BYOK)
+                userGateway, // User's AI Gateway for BYOK
             }
                                 
             this.logger.info(`Initialized inference context for user ${user.id}`, {
                 modelConfigsCount: Object.keys(userModelConfigs).length,
+                shouldUseUserKey: limitResult.shouldUseByok,
+                balance: limitResult.balance,
+                hasUserGateway: !!userGateway,
             });
             this.logger.info(`Creating project of type: ${projectType}`);
 
-            const { templateDetails, selection, projectType: finalProjectType } = await getTemplateForQuery(env, inferenceContext, query, projectType, body.images, this.logger, body.selectedTemplate);
+            // Think bypasses VibeSDK's template catalog entirely — its
+            // companion SpaceDO seeds files via agent-driven writes, and
+            // `ThinkCodingBehavior` ignores `templateInfo` regardless.
+            // Skip the scratch placeholder + selection synthesis on this path.
+            const isThink = behaviorType === 'think';
+            const templateResult = isThink
+                ? undefined
+                : await getTemplateForQuery(env, inferenceContext, query, projectType, body.images, this.logger, body.selectedTemplate);
+            const finalProjectType: Exclude<ProjectType, never> = isThink
+                ? ((projectType === 'auto' ? 'app' : projectType) as Exclude<ProjectType, never>)
+                : templateResult!.projectType;
 
             const websocketUrl = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}/api/agent/${agentId}/ws`;
             const httpStatusUrl = `${url.origin}/api/agent/${agentId}`;
@@ -159,10 +228,12 @@ export class CodingAgentController extends BaseController {
                 httpStatusUrl,
                 behaviorType,
                 projectType: finalProjectType,
-                template: {
-                    name: templateDetails.name,
-                    files: getTemplateImportantFiles(templateDetails),
-                }
+                template: isThink
+                    ? { name: 'think', files: [] }
+                    : {
+                        name: templateResult!.templateDetails.name,
+                        files: getTemplateImportantFiles(templateResult!.templateDetails),
+                    },
             });
             const agentInstance = await getAgentStub(env, agentId, { behaviorType, projectType: finalProjectType });
 
@@ -178,28 +249,42 @@ export class CodingAgentController extends BaseController {
                 },
             } as const;
 
-            const initArgs = { ...baseInitArgs, templateInfo: { templateDetails, selection } }
+            const initArgs = isThink
+                ? baseInitArgs
+                : { ...baseInitArgs, templateInfo: { templateDetails: templateResult!.templateDetails, selection: templateResult!.selection } };
 
             const agentPromise = agentInstance.initialize(initArgs) as Promise<AgentState>;
-            agentPromise.then(async (_state: AgentState) => {
-                writer.write("terminate");
-                writer.close();
-                this.logger.info(`Agent ${agentId} terminated successfully`);
-            });
+            void (async () => {
+                try {
+                    await agentPromise;
+                    this.logger.info(`Agent ${agentId} initialized successfully`);
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    this.logger.error(`Agent ${agentId} initialization failed`, error);
+                    await writer.write({ error: { message } }).catch(() => undefined);
+                } finally {
+                    await writer.write("terminate").catch(() => undefined);
+                    await writer.close().catch(() => undefined);
+                }
+            })();
 
             this.logger.info(`Agent ${agentId} init launched successfully`);
             
+            const streamHeaders = new Headers({
+                // Use SSE content-type to ensure Cloudflare disables buffering,
+                // while the payload remains NDJSON lines consumed by the client.
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                // Prevent intermediary caches/proxies from buffering or transforming
+                'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
+                'Pragma': 'no-cache',
+                'Connection': 'keep-alive',
+            });
+            if (limitResult.refreshedCookie) {
+                streamHeaders.append('Set-Cookie', limitResult.refreshedCookie);
+            }
             return new Response(readable, {
                 status: 200,
-                headers: {
-                    // Use SSE content-type to ensure Cloudflare disables buffering,
-                    // while the payload remains NDJSON lines consumed by the client.
-                    'Content-Type': 'text/event-stream; charset=utf-8',
-                    // Prevent intermediary caches/proxies from buffering or transforming
-                    'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
-                    'Pragma': 'no-cache',
-                    'Connection': 'keep-alive'
-                }
+                headers: streamHeaders,
             });
         } catch (error) {
             this.logger.error('Error starting code generation', error);
@@ -345,7 +430,20 @@ export class CodingAgentController extends BaseController {
                 return CodingAgentController.createErrorResponse<AgentPreviewResponse>('App not found', 404);
             }
 
-            // Check if app is public
+            // Visibility gate (intentional design — not an authorization gap):
+            //  - PRIVATE apps: owner-only (any non-owner gets 403 below).
+            //  - PUBLIC apps: any authenticated user may spin up an ephemeral
+            //    *sandbox* preview. This is deliberate: publishing is decoupled
+            //    from production deploy, and viewer-triggered previews are the
+            //    intended way to preview public apps that were never deployed.
+            //
+            // This action is SANDBOX-ONLY: deployToSandbox() never mutates the
+            // owner's production deploy state (deploymentId / dispatch worker),
+            // and the request passes through the global + per-user auth rate
+            // limiters. The credential-theft chain historically associated with
+            // this endpoint (reading .dev.vars via the sandbox control plane on
+            // port 3000) is closed in worker/services/sandbox/request-handler.ts,
+            // which blocks control-plane ports and verifies per-port tokens.
             if(appResult.visibility !== 'public') {
                 // If user is logged in and is the owner, allow preview deployment
                 const user = context.user;

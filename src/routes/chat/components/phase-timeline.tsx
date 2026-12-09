@@ -1,4 +1,4 @@
-import clsx from 'clsx';
+import { cn } from '@cloudflare/kumo';
 import { Loader, Check, AlertCircle, ChevronDown, ChevronRight, ArrowUp, Zap, XCircle } from 'lucide-react';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { RefObject } from 'react';
@@ -40,13 +40,13 @@ const getCompletedPhaseCount = (phases: PhaseTimelineItem[]) =>
 // Consolidated status-specific loader components
 interface StatusLoaderProps {
 	size?: 'sm' | 'md';
-	color?: 'accent' | 'blue' | 'orange' | 'tertiary' | 'green';
+	color?: 'brand' | 'blue' | 'orange' | 'tertiary' | 'green';
 }
 
-const StatusLoader = ({ size = 'md', color = 'accent' }: StatusLoaderProps) => {
+const StatusLoader = ({ size = 'md', color = 'brand' }: StatusLoaderProps) => {
 	const sizeClass = size === 'sm' ? 'size-3' : 'w-4 h-4';
 	const colorMap = {
-		accent: 'text-accent',
+		brand: 'text-kumo-brand',
 		blue: 'text-blue-400',
 		orange: 'text-orange-400',
 		tertiary: 'text-text-tertiary',
@@ -58,7 +58,7 @@ const StatusLoader = ({ size = 'md', color = 'accent' }: StatusLoaderProps) => {
 const StatusCheck = ({ size = 'md', color = 'green' }: StatusLoaderProps) => {
 	const sizeClass = size === 'sm' ? 'size-3' : 'w-4 h-4';
 	const colorMap = {
-		accent: 'text-accent',
+		brand: 'text-kumo-brand',
 		blue: 'text-blue-400',
 		orange: 'text-orange-400',
 		tertiary: 'text-text-tertiary',
@@ -84,20 +84,20 @@ function StatusIcon({ status, size = 'md', className }: StatusIconProps) {
 
 	switch (status) {
 		case 'generating':
-			return <Loader className={clsx(iconClasses, 'animate-spin text-accent', className)} />;
+			return <Loader className={cn(iconClasses, 'animate-spin text-kumo-brand', className)} />;
 		case 'validating':
-			return <Loader className={clsx(iconClasses, 'animate-spin text-blue-400', className)} />;
+			return <Loader className={cn(iconClasses, 'animate-spin text-blue-400', className)} />;
 		case 'completed':
-			return <Check className={clsx(iconClasses, 'text-green-500', className)} />;
+			return <Check className={cn(iconClasses, 'text-green-500', className)} />;
 		case 'cancelled':
-			return <XCircle className={clsx(iconClasses, 'text-orange-400', className)} />;
+			return <XCircle className={cn(iconClasses, 'text-orange-400', className)} />;
 		case 'error':
-			return <AlertCircle className={clsx(iconClasses, 'text-red-500', className)} />;
+			return <AlertCircle className={cn(iconClasses, 'text-red-500', className)} />;
 		case 'active':
-			return <Loader className={clsx(iconClasses, 'animate-spin text-accent', className)} />;
+			return <Loader className={cn(iconClasses, 'animate-spin text-kumo-brand', className)} />;
 		case 'pending':
 		default:
-			return <div className={clsx(iconClasses, 'bg-bg-3-foreground/40 dark:bg-bg-3-foreground/30 rounded-full', className)} />;
+			return <div className={cn(iconClasses, 'bg-kumo-base-foreground/40 dark:bg-kumo-base-foreground/30 rounded-full', className)} />;
 	}
 }
 
@@ -121,7 +121,7 @@ function AnimatedStatusIndicator({ status, size = 5 }: AnimatedStatusIndicatorPr
 						animate="animate"
 						exit="exit"
 						transition={commonTransitions.smoothInOut}
-						className={clsx(sizeClass, 'flex items-center justify-center')}
+						className={cn(sizeClass, 'flex items-center justify-center')}
 					>
 						<div className="size-2 rounded-full bg-zinc-300" />
 					</motion.div>
@@ -134,9 +134,9 @@ function AnimatedStatusIndicator({ status, size = 5 }: AnimatedStatusIndicatorPr
 						animate="animate"
 						exit="exit"
 						transition={commonTransitions.smoothInOut}
-						className={clsx(sizeClass, 'bg-bg-4 dark:bg-bg-2 flex items-center justify-center')}
+						className={cn(sizeClass, 'bg-bg-4 dark:bg-kumo-elevated flex items-center justify-center')}
 					>
-						<Loader className="size-3 text-accent animate-spin" />
+						<Loader className="size-3 text-kumo-brand animate-spin" />
 					</motion.div>
 				)}
 				{status === 'completed' && (
@@ -147,9 +147,9 @@ function AnimatedStatusIndicator({ status, size = 5 }: AnimatedStatusIndicatorPr
 						animate="animate"
 						exit="exit"
 						transition={commonTransitions.smoothInOut}
-						className={clsx(sizeClass, 'flex items-center justify-center')}
+						className={cn(sizeClass, 'flex items-center justify-center')}
 					>
-						<div className="size-2 rounded-full bg-accent" />
+						<div className="size-2 rounded-full bg-brand" />
 					</motion.div>
 				)}
 				{status === 'error' && (
@@ -160,7 +160,7 @@ function AnimatedStatusIndicator({ status, size = 5 }: AnimatedStatusIndicatorPr
 						animate="animate"
 						exit="exit"
 						transition={commonTransitions.smoothInOut}
-						className={clsx(sizeClass, 'flex items-center justify-center')}
+						className={cn(sizeClass, 'flex items-center justify-center')}
 					>
 						<AlertCircle className="size-3 text-red-500" />
 					</motion.div>
@@ -355,7 +355,7 @@ export function PhaseTimeline({
 			return {
 				text: `Implementing: ${truncatePhaseName(generatingPhase.name)}`,
 				subtitle: `${progress}/${total} phases`,
-				icon: <StatusLoader color="accent" />,
+				icon: <StatusLoader color="brand" />,
 				badge: phaseBadge
 			};
 		}
@@ -492,7 +492,7 @@ export function PhaseTimeline({
 
 						{/* Main frosted panel - Hoverable and Expandable */}
 						<motion.div
-							className="relative bg-bg-4/95 dark:bg-bg-2/95 backdrop-blur-md border border-border-primary shadow-lg rounded-xl overflow-hidden mx-4 hover:bg-bg-3/95 dark:hover:bg-bg-1/95 transition-colors cursor-pointer group"
+							className="relative bg-bg-4/95 dark:bg-kumo-elevated/95 backdrop-blur-md border shadow-lg rounded-xl overflow-hidden mx-4 hover:bg-kumo-base/95 dark:hover:bg-bg-1/95 transition-colors cursor-pointer group"
 							onClick={() => setIsCollapsedBarExpanded(!isCollapsedBarExpanded)}
 							initial={{ scale: 0.96 }}
 							animate={{ scale: 1 }}
@@ -524,7 +524,7 @@ export function PhaseTimeline({
                                 </div>
                                 {collapsedBarInfo.badge && (
                                     <div className="flex-shrink-0">
-                                        <span className="text-xs font-medium px-2 py-0.5 bg-accent/10 text-accent rounded-full">
+                                        <span className="text-xs font-medium px-2 py-0.5 bg-brand/10 text-kumo-brand rounded-full">
                                             {collapsedBarInfo.badge}
                                         </span>
                                     </div>
@@ -536,12 +536,12 @@ export function PhaseTimeline({
                                             handleDeployToCloudflare(chatId);
                                         }}
                                         disabled={!!isDeploying}
-                                        className="ml-2 flex items-center gap-1.5 px-2.5 py-1 bg-accent hover:bg-accent/90 disabled:bg-accent/50 text-white rounded-full text-xs font-medium transition-colors disabled:cursor-not-allowed"
+                                        className="ml-2 flex items-center gap-1.5 px-2.5 py-1 bg-brand hover:bg-brand/90 disabled:bg-brand/50 text-white rounded-full text-xs font-medium transition-colors disabled:cursor-not-allowed"
                                         title={isDeploying ? 'Deploying...' : 'Deploy to Cloudflare'}
                                         aria-label={isDeploying ? 'Deploying' : 'Deploy to Cloudflare'}
                                     >
                                         {isDeploying ? (
-                                            <StatusLoader size="sm" color="accent" />
+                                            <StatusLoader size="sm" color="brand" />
                                         ) : (
                                             <Zap className="w-3 h-3" />
                                         )}
@@ -558,7 +558,7 @@ export function PhaseTimeline({
 										animate={{ opacity: 1, height: 'auto' }}
 										exit={{ opacity: 0, height: 0 }}
 										transition={commonTransitions.premiumShort}
-										className="border-t border-border-primary/20"
+										className="border-t"
 									>
 										<div className="p-4 space-y-4">
 											{/* Files List */}
@@ -572,7 +572,7 @@ export function PhaseTimeline({
 															<div key={file.path} className="relative flex items-center gap-2 text-xs py-1">
 																{/* Timeline connection line */}
 																{index > 0 && (
-																	<div className="absolute left-1.5 -top-1 w-px h-2 bg-accent/60" />
+																	<div className="absolute left-1.5 -top-1 w-px h-2 bg-brand/60" />
 																)}
 																{/* Status dot/icon */}
 																<div className="relative z-10 flex-shrink-0">
@@ -584,17 +584,17 @@ export function PhaseTimeline({
 																</span>
 																{/* Bottom connection line */}
 																{index < Math.min(getCurrentPhaseInfo.files.length, 5) - 1 && (
-																	<div className="absolute left-1.5 bottom-0 w-px h-1 bg-accent/60" />
+																	<div className="absolute left-1.5 bottom-0 w-px h-1 bg-brand/60" />
 																)}
 															</div>
 														))}
 														{getCurrentPhaseInfo.files.length > 5 && (
 															<div className="relative flex items-center gap-2 text-xs py-1">
 																{/* Connection line from last file */}
-																<div className="absolute left-1.5 -top-1 w-px h-2 bg-accent/60" />
+																<div className="absolute left-1.5 -top-1 w-px h-2 bg-brand/60" />
 																<div className="relative z-10 flex-shrink-0">
-																	<div className="w-3 h-3 rounded-full bg-accent/20 flex items-center justify-center">
-																		<div className="w-1.5 h-1.5 rounded-full bg-accent/60" />
+																	<div className="w-3 h-3 rounded-full bg-brand/20 flex items-center justify-center">
+																		<div className="w-1.5 h-1.5 rounded-full bg-brand/60" />
 																	</div>
 																</div>
 																<span className="text-text-tertiary ml-1">
@@ -613,7 +613,7 @@ export function PhaseTimeline({
 														e.stopPropagation();
 														scrollToTop();
 													}}
-													className="flex items-center gap-1.5 px-3 py-1.5 bg-bg-2 hover:bg-bg-1 border border-border-primary rounded-lg text-xs font-medium text-text-primary transition-colors"
+													className="flex items-center gap-1.5 px-3 py-1.5 bg-kumo-elevated hover:bg-bg-1 border rounded-lg text-xs font-medium text-text-primary transition-colors"
 												>
 													<ArrowUp className="w-3 h-3" />
 													Scroll to Top
@@ -626,10 +626,10 @@ export function PhaseTimeline({
 															handleDeployToCloudflare(chatId);
 														}}
 														disabled={isDeploying}
-														className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:bg-accent/50 text-white rounded-lg text-xs font-medium transition-colors disabled:cursor-not-allowed"
+														className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand/90 disabled:bg-brand/50 text-white rounded-lg text-xs font-medium transition-colors disabled:cursor-not-allowed"
 													>
 														{isDeploying ? (
-															<StatusLoader size="sm" color="accent" />
+															<StatusLoader size="sm" color="brand" />
 														) : (
 															<Zap className="w-3 h-3" />
 														)}
@@ -663,13 +663,13 @@ export function PhaseTimeline({
 				ref={componentRef}
 			>
 				{/* Main Timeline Card */}
-				<div ref={timelineCardRef} className="px-2 pr-3.5 py-3 flex-1 rounded-xl border border-black/12 bg-bg-4 dark:bg-bg-2">
+				<div ref={timelineCardRef} className="px-2 pr-3.5 py-3 flex-1 rounded-xl border border-black/12 bg-bg-4 dark:bg-kumo-elevated">
 				{/* Calculate if Done/Debugging will show for line extension */}
 				{(() => {
 					const allStagesCompleted = projectStages.every(stage => stage.status === 'completed');
 					const isAnythingHappening = isDebugging || isGenerating || isThinking || isPreviewDeploying;
 					const willShowStatusStage = (allStagesCompleted && !isAnythingHappening) || isDebugging;
-					
+
 					return (
 						<>
 				{/* Project Stages */}
@@ -679,7 +679,7 @@ export function PhaseTimeline({
 
 						<div className="flex flex-col gap-2 flex-1">
 							<div className="flex">
-								<span className={clsx(
+								<span className={cn(
 									'font-medium',
 									stage.status === 'pending'
 										? 'text-text-tertiary'
@@ -733,11 +733,11 @@ export function PhaseTimeline({
 							{stage.id === 'blueprint' && stage.status !== 'pending' && (
 								<button
 									onClick={() => onViewChange?.('blueprint')}
-									className={clsx(
+									className={cn(
 										'flex items-start ml-0.5 transition-colors font-mono',
 										view === 'blueprint'
-											? 'text-brand underline decoration-dotted'
-											: 'text-text-secondary/80 hover:bg-bg-2/50 hover:text-text-secondary'
+											? 'text-kumo-brand underline decoration-dotted'
+											: 'text-text-secondary/80 hover:bg-kumo-elevated/50 hover:text-text-secondary'
 									)}
 								>
 									<span className="text-xs text-left truncate">
@@ -818,10 +818,10 @@ export function PhaseTimeline({
 																{/* File Path with proper truncation and wrapping */}
 																<div className="flex-1 min-w-0">
 																	<span
-																		className={clsx(
+																		className={cn(
 																			'text-xs text-left block transition-colors break-all leading-tight',
 																			isFileActive
-																				? 'text-brand font-medium'
+																				? 'text-kumo-brand font-medium'
 																				: globalFile ? 'text-text-primary/80 group-hover:text-text-primary' : 'text-text-primary/50',
 																		)}
 																		title={phaseFile.path}
@@ -901,10 +901,10 @@ export function PhaseTimeline({
 												className="flex items-start gap-2 py-1 font-mono w-full text-left group hover:bg-zinc-50/5 rounded px-2 min-h-0"
 											>
 												<span className="flex-shrink-0">
-													{file.isGenerating ? <StatusLoader size="sm" color="accent" /> : <StatusCheck size="sm" color="green" />}
+													{file.isGenerating ? <StatusLoader size="sm" color="brand" /> : <StatusCheck size="sm" color="green" />}
 												</span>
 												<div className="flex-1 min-w-0">
-													<span className={clsx('text-xs block break-all leading-tight', isFileActive ? 'text-brand font-medium' : 'text-text-primary/80')}>
+													<span className={cn('text-xs block break-all leading-tight', isFileActive ? 'text-kumo-brand font-medium' : 'text-text-primary/80')}>
 														{truncateFilePath(file.filePath)}
 													</span>
 												</div>
@@ -926,23 +926,23 @@ export function PhaseTimeline({
 
 						{/* Vertical connecting line */}
 						{(index !== projectStages.length - 1 || (index === projectStages.length - 1 && willShowStatusStage)) && (
-							<div className={clsx(
+							<div className={cn(
 								'absolute left-[9.25px] w-px h-full top-2.5 z-10',
 								stage.status === 'completed'
-									? 'bg-accent'
+									? 'bg-brand'
 									: 'bg-text/5'
 							)} />
 						)}
 					</div>
 				))}
-				
+
 				<AnimatePresence mode="wait">
 					{/* Done stage - shows when everything is complete and nothing is happening */}
 					{(() => {
 						const allStagesCompleted = projectStages.every(stage => stage.status === 'completed');
 						const isAnythingHappening = isDebugging || isGenerating || isThinking || isPreviewDeploying;
 						const showDone = allStagesCompleted && !isAnythingHappening;
-						
+
 						if (showDone) {
 							return (
 								<motion.div
@@ -954,17 +954,17 @@ export function PhaseTimeline({
 									className="flex relative w-full gap-2 pb-2.5"
 								>
 									{/* Connecting line from previous stage */}
-									<div className="absolute left-[9.25px] w-px h-[0.875rem] -top-[0.875rem] bg-accent" />
-									
+									<div className="absolute left-[9.25px] w-px h-[0.875rem] -top-[0.875rem] bg-brand" />
+
 									<AnimatedStatusIndicator status="completed" />
-									
+
 									<div className="flex flex-col gap-2 flex-1">
 										<span className="font-medium text-text-secondary">Done</span>
 									</div>
 								</motion.div>
 							);
 						}
-						
+
 						// Show debugging status when debugging
 						if (isDebugging) {
 							return (
@@ -977,17 +977,17 @@ export function PhaseTimeline({
 									className="flex relative w-full gap-2 pb-2.5"
 								>
 									{/* Connecting line from previous stage */}
-									<div className="absolute left-[9.25px] w-px h-[0.875rem] -top-[0.875rem] bg-accent" />
-									
+									<div className="absolute left-[9.25px] w-px h-[0.875rem] -top-[0.875rem] bg-brand" />
+
 									<AnimatedStatusIndicator status="active" />
-									
+
 									<div className="flex flex-col gap-2 flex-1">
 										<span className="font-medium text-text-secondary">Debugging in progress...</span>
 									</div>
 								</motion.div>
 							);
 						}
-						
+
 						return null;
 					})()}
 			</AnimatePresence>
