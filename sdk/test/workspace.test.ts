@@ -41,3 +41,35 @@ describe('WorkspaceStore', () => {
 		expect(changes.some((c) => c.type === 'delete' && c.path === 'src/gone.ts')).toBe(true);
 	});
 });
+
+describe('WorkspaceStore.diff', () => {
+	it('returns net changes in path order across upserts, deletes and a restored file', () => {
+		const ws = new WorkspaceStore();
+		ws.applyStateSnapshot(minimalState({ z: 'old', a: 'remove', keep: '', revert: 'start' }));
+		const baseline = Object.freeze(ws.snapshot());
+		ws.applyFileDelete('a');
+		ws.applyFileUpsert({ filePath: 'z', fileContents: '' });
+		ws.applyFileUpsert({ filePath: 'b', fileContents: '' });
+		ws.applyFileUpsert({ filePath: 'revert', fileContents: 'changed' });
+		ws.applyFileUpsert({ filePath: 'revert', fileContents: 'start' });
+		expect(ws.diff(baseline)).toEqual([
+			{ type: 'deleted', path: 'a', before: 'remove' },
+			{ type: 'added', path: 'b', after: '' },
+			{ type: 'modified', path: 'z', before: 'old', after: '' },
+		]);
+		expect(baseline.z).toBe('old');
+		expect(ws.diff(ws.snapshot())).toEqual([]);
+	});
+
+	it('treats object property names as ordinary paths across a full workspace reset', () => {
+		const ws = new WorkspaceStore();
+		ws.applyFileUpsert({ filePath: '__proto__', fileContents: 'original' });
+		const baseline = ws.snapshot();
+		expect(Object.hasOwn(baseline, '__proto__')).toBe(true);
+		ws.applyStateSnapshot(minimalState({ constructor: 'added' }));
+		expect(ws.diff(baseline)).toEqual([
+			{ type: 'deleted', path: '__proto__', before: 'original' },
+			{ type: 'added', path: 'constructor', after: 'added' },
+		]);
+	});
+});

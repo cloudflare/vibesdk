@@ -218,7 +218,9 @@ describe('BuildSession.connect', () => {
 		const session = createSession();
 
 		await session.connect();
-		await waitForClients(server, 1);
+		await session.waitForMessageType('agent_connected', 5_000);
+		const baseline = session.files.snapshot();
+		const generated = session.waitForMessageType('file_generated', 5_000);
 
 		server.broadcast({
 			type: 'file_generated',
@@ -229,13 +231,16 @@ describe('BuildSession.connect', () => {
 			},
 		});
 
-		await new Promise((r) => setTimeout(r, 100));
+		await generated;
 
 		const paths = session.files.listPaths();
 		expect(paths).toContain('src/app.tsx');
 
 		const content = session.files.read('src/app.tsx');
 		expect(content).toContain('Hello');
+		expect(session.files.diff(baseline)).toEqual([
+			{ type: 'added', path: 'src/app.tsx', after: content },
+		]);
 
 		session.close();
 	});
