@@ -223,6 +223,37 @@ const snapshot = session.files.snapshot();      // { 'src/App.tsx': '...', ... }
 const tree = session.files.tree();              // Nested file tree structure
 ```
 
+### Review changes to an existing project
+
+Choose a project from `client.apps.listMine()` and connect to its agent. Once the
+initial workspace arrives, take a snapshot before sending the edit request.
+`files.diff(snapshot)` compares that baseline with the current files in the
+session. Results are sorted by path and include additions, modifications and
+deletions. Edits from other sessions that arrive during the same interval are
+included.
+
+```ts
+const session = await client.connect(appId);
+try {
+  await session.connect();
+  await session.waitForMessageType('agent_connected', 30_000);
+
+  const before = session.files.snapshot();
+  const completed = session.wait.generationComplete({ timeoutMs: 600_000 });
+  session.followUp('Change the Saturday opening hours to 10 am–2 pm.');
+  await completed;
+
+  for (const change of session.files.diff(before)) {
+    console.log(change.type, change.path);
+    // Modified files have both change.before and change.after.
+  }
+} finally {
+  session.close();
+}
+```
+
+The comparison runs locally and issues no deployment request.
+
 ### Phase Timeline
 
 Access the full phase timeline for phasic builds. The timeline is automatically seeded when connecting to an existing agent and updated as phases progress.

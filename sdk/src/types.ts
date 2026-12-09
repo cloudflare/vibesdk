@@ -232,10 +232,17 @@ export type FileTreeNode =
 	| { type: 'dir'; name: string; path: string; children: FileTreeNode[] }
 	| { type: 'file'; name: string; path: string };
 
+/** File contents before and after a change relative to a caller's snapshot. */
+export type FileChange =
+	| { type: 'added'; path: string; after: string }
+	| { type: 'modified'; path: string; before: string; after: string }
+	| { type: 'deleted'; path: string; before: string };
+
 export type SessionFiles = {
 	listPaths: () => string[];
 	read: (path: string) => string | null;
 	snapshot: () => Record<string, string>;
+	diff: (baseline: Readonly<Record<string, string>>) => FileChange[];
 	tree: () => FileTreeNode[];
 };
 

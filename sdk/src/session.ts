@@ -100,6 +100,7 @@ export class BuildSession {
 		listPaths: () => this.workspace.paths(),
 		read: (path) => this.workspace.read(path),
 		snapshot: () => this.workspace.snapshot(),
+		diff: (baseline) => this.workspace.diff(baseline),
 		tree: () => buildFileTree(this.workspace.paths()),
 	};
 
