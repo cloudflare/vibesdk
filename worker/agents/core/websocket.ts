@@ -2,7 +2,8 @@ import { Connection } from 'agents';
 import { createLogger } from '../../logger';
 import { WebSocketMessageRequests, WebSocketMessageResponses } from '../constants';
 import { WebSocketMessage, WebSocketMessageData, WebSocketMessageType } from '../../api/websocketTypes';
-import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_SIZE_BYTES, type ImageAttachment } from '../../types/image-attachment';
+import { type ImageAttachment } from '../../types/image-attachment';
+import { validateImageAttachments } from '../../utils/image-validation';
 import { type CredentialsPayload } from '../inferutils/config.types';
 import { checkUsageAndBalance } from '../../services/rate-limit';
 import type { CodeGeneratorAgent } from './codingAgent';
@@ -198,20 +199,14 @@ export async function handleWebSocketMessage(
                     return;
                 }
                 
-                // Validate image count and size
-                if (parsedMessage.images && parsedMessage.images.length > 0) {
-                    if (parsedMessage.images.length > MAX_IMAGES_PER_MESSAGE) {
-                        sendError(connection, `Maximum ${MAX_IMAGES_PER_MESSAGE} images allowed per message. Received ${parsedMessage.images.length} images.`);
+                // Validate image count, size, content type and dimensions
+                {
+                    const imageValidation = validateImageAttachments(parsedMessage.images);
+                    if (!imageValidation.ok) {
+                        sendError(connection, imageValidation.message);
                         return;
                     }
-                    
-                    // Validate each image size
-                    for (const image of parsedMessage.images) {
-                        if (image.size && image.size > MAX_IMAGE_SIZE_BYTES) {
-                            sendError(connection, `Image "${image.filename}" exceeds maximum size of ${MAX_IMAGE_SIZE_BYTES / (1024 * 1024)}MB`);
-                            return;
-                        }
-                    }
+                    parsedMessage.images = imageValidation.images;
                 }
                 
                 // Check usage limits before processing user suggestion
