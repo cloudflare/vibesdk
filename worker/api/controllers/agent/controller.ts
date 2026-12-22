@@ -22,6 +22,7 @@ import { createLogger } from '../../../logger';
 import { getPreviewDomain } from 'worker/utils/urls';
 import { ImageType, uploadImage } from 'worker/utils/images';
 import { ProcessedImageAttachment } from 'worker/types/image-attachment';
+import { validateImageAttachments } from 'worker/utils/image-validation';
 import { getTemplateImportantFiles } from 'worker/services/sandbox/utils';
 import { hasTicketParam } from '../../../middleware/auth/ticketAuth';
 import { checkUsageAndBalance, getUserGateway } from '../../../services/rate-limit/usageChecker';
@@ -83,6 +84,14 @@ export class CodingAgentController extends BaseController {
                     413,
                 );
             }
+            const imageValidation = validateImageAttachments(body.images);
+            if (!imageValidation.ok) {
+                return CodingAgentController.createErrorResponse(
+                    new SecurityError(SecurityErrorType.INVALID_INPUT, imageValidation.message, imageValidation.status),
+                    imageValidation.status,
+                );
+            }
+            const images = imageValidation.images;
             const { readable, writable } = new TransformStream({
                 transform(chunk, controller) {
                     if (chunk === "terminate") {
@@ -206,7 +215,7 @@ export class CodingAgentController extends BaseController {
             const isThink = behaviorType === 'think';
             const templateResult = isThink
                 ? undefined
-                : await getTemplateForQuery(env, inferenceContext, query, projectType, body.images, this.logger, body.selectedTemplate);
+                : await getTemplateForQuery(env, inferenceContext, query, projectType, images, this.logger, body.selectedTemplate);
             const finalProjectType: Exclude<ProjectType, never> = isThink
                 ? ((projectType === 'auto' ? 'app' : projectType) as Exclude<ProjectType, never>)
                 : templateResult!.projectType;
@@ -214,12 +223,9 @@ export class CodingAgentController extends BaseController {
             const websocketUrl = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}/api/agent/${agentId}/ws`;
             const httpStatusUrl = `${url.origin}/api/agent/${agentId}`;
 
-            let uploadedImages: ProcessedImageAttachment[] = [];
-            if (body.images) {
-                uploadedImages = await Promise.all(body.images.map(async (image) => {
-                    return uploadImage(env, image, ImageType.UPLOADS);
-                }));
-            }
+            const uploadedImages: ProcessedImageAttachment[] = await Promise.all(
+                images.map((image) => uploadImage(env, image, ImageType.UPLOADS)),
+            );
 
             writer.write({
                 message: 'Code generation started',

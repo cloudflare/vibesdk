@@ -73,3 +73,8 @@ export const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
  * Maximum number of images per message
  */
 export const MAX_IMAGES_PER_MESSAGE = 2;
+
+/**
+ * Maximum width or height (in pixels) of an uploaded image
+ */
+export const MAX_IMAGE_DIMENSION = 8192;
