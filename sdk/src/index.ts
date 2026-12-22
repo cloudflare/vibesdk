@@ -30,6 +30,7 @@ export type {
 	DeleteResult,
 	EnhancedAppData,
 	FavoriteToggleResult,
+	FileChange,
 	FileTreeNode,
 	GitCloneTokenData,
 	PaginationInfo,

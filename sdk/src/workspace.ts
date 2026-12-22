@@ -1,7 +1,7 @@
 import { TypedEmitter } from './emitter';
 import { isRecord } from './utils';
 import type { AgentState, FileOutputType } from './protocol';
-import type { AgentWsServerMessage } from './types';
+import type { AgentWsServerMessage, FileChange } from './types';
 
 export type WorkspaceFile = {
 	path: string;
@@ -49,9 +49,24 @@ export class WorkspaceStore {
 	}
 
 	snapshot(): Record<string, string> {
-		const out: Record<string, string> = {};
-		for (const [path, content] of this.files.entries()) out[path] = content;
-		return out;
+		return Object.fromEntries(this.files);
+	}
+
+	/** Compare the current workspace with a snapshot in deterministic path order. */
+	diff(baseline: Readonly<Record<string, string>>): FileChange[] {
+		const changes: FileChange[] = [];
+		const paths = new Set([...Object.keys(baseline), ...this.files.keys()]);
+		for (const path of Array.from(paths).sort()) {
+			const after = this.files.get(path);
+			if (after === undefined) {
+				changes.push({ type: 'deleted', path, before: baseline[path] });
+			} else if (!Object.hasOwn(baseline, path)) {
+				changes.push({ type: 'added', path, after });
+			} else if (baseline[path] !== after) {
+				changes.push({ type: 'modified', path, before: baseline[path], after });
+			}
+		}
+		return changes;
 	}
 
 	onChange(cb: (change: WorkspaceChange) => void): () => void {
