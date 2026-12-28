@@ -39,7 +39,7 @@ fi
 # Exclude heavy directories that are not relevant at commit time.
 if [ "${RUN_ALL_TESTS:-}" = "1" ]; then
   echo "[pre-commit] RUN_ALL_TESTS=1 set; running full test suite"
-  bunx vitest run --passWithNoTests --exclude "container/**" --exclude "generated/**" --exclude "sdk/test/integration/**"
+  bunx vp test run --passWithNoTests --exclude "container/**" --exclude "generated/**" --exclude "sdk/test/integration/**"
   exit $?
 fi
 
@@ -66,4 +66,4 @@ EOF
 
 echo "[pre-commit] Running related tests for staged files"
 # Vitest takes file paths as filters.
-bunx vitest related --run --passWithNoTests --exclude "container/**" --exclude "generated/**" --exclude "sdk/test/integration/**" "$@"
+bunx vp test related --run --passWithNoTests --exclude "container/**" --exclude "generated/**" --exclude "sdk/test/integration/**" "$@"

@@ -1,4 +1,4 @@
-/// <reference path="../../node_modules/@cloudflare/vitest-pool-workers/types/cloudflare-test.d.ts" />
+/// <reference path="../../node_modules/@cloudflare/vitest-plugin/types/cloudflare-test.d.ts" />
 
 import { describe, expect, it } from "vitest"
 import { env, runInDurableObject } from "cloudflare:test"

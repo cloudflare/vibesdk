@@ -9,11 +9,12 @@
 ## Verification
 - Root checks: `bun run typecheck`, `bun run lint`, `bun run test`, `bun run build`.
 - `bun run build` builds `space` and the Vite/Worker bundle; it does not typecheck. Run `bun run typecheck` separately.
-- Focus a root test with `bunx vitest run path/to/file.test.ts`; test execution uses the Workers pool and `wrangler.test.jsonc`.
+- The root app, tests and lint use Vite+ (`vp`). Lint rules are in the `lint` block of `vite.config.ts`; test settings are in `vitest.config.ts`. `space` still builds with esbuild.
+- Focus a root test with `bunx vp test run path/to/file.test.ts`; test execution uses the Workers pool and `wrangler.test.jsonc`.
 - The root Vitest suite excludes all `sdk/test/**` and `container/monitor-cli.test.ts`. SDK tests use Bun: `bun run --cwd sdk test`.
 - SDK integration tests require a running root dev server and `VIBESDK_INTEGRATION_API_KEY`; run `bun run --cwd sdk test:integration`. They can take 5-10 minutes; `VIBESDK_INTEGRATION_RUN_PREVIEW=1` enables the slower preview case.
 - Root typecheck/lint do not validate `space` or `sdk`. For touched packages run `bun run --cwd space typecheck` / `bun run --cwd space build` and `bun run --cwd sdk package` as appropriate.
-- ESLint checks only `src/**` and `worker/**` and deliberately ignores tests; do not treat `bun run lint` as repository-wide validation.
+- Oxlint, through Vite+, checks only `src/**` and `worker/**` and deliberately ignores tests; do not treat `bun run lint` as repository-wide validation.
 - Pre-commit typechecks staged TypeScript and runs related Vitest tests. `RUN_ALL_TESTS=1` selects its broader suite; `SKIP_TESTS=1` bypasses the hook.
 
 ## Frontend UI
@@ -47,7 +48,7 @@
 - After changing Wrangler bindings, run `bun run cf-typegen`; `worker-configuration.d.ts` is consumed by setup and TypeScript configs.
 
 ## Constraints
-- Do not introduce new `any` types even though ESLint currently permits existing ones; find or define a concrete type. Frontend API types should import from `@/api-types`.
+- Do not introduce new `any` types even though the linter currently permits existing ones; find or define a concrete type. Frontend API types should import from `@/api-types`.
 - Worker code reads bindings from `env`; do not use Vite environment variables there.
 - All `/api/*` routes are owner-only by default in `worker/app.ts`; public routes must explicitly follow the existing auth override pattern.
 - User secrets RPC methods return `null`/`boolean` on failure rather than throwing; preserve that contract when editing `worker/services/secrets/`.

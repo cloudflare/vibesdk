@@ -30,9 +30,11 @@ vi.mock('../../../services/oauth/cloudflare-connect', () => ({
 }));
 
 vi.mock('../../../services/cloudflare/CloudflareProvisioningService', () => ({
-	CloudflareProvisioningService: vi.fn().mockImplementation(() => ({
-		provisionFromToken: mockProvisionFromToken,
-	})),
+	CloudflareProvisioningService: vi.fn().mockImplementation(function () {
+		return {
+			provisionFromToken: mockProvisionFromToken,
+		};
+	}),
 }));
 
 type TestEnv = Parameters<typeof CloudflareConnectController.initiateConnect>[1];

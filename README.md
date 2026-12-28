@@ -93,7 +93,7 @@ Authentication providers, model providers, and export integrations are optional 
 
 ### Prerequisites
 
-- Node.js 18 or later
+- Node.js 22.18, 24.11, or 26 and later
 - [Bun](https://bun.sh/)
 - A Cloudflare account and API token
 
@@ -123,7 +123,7 @@ Feature settings are dashboard-managed rather than committed in `wrangler.jsonc`
 | `bun run dev:browser` | Start the optional local browser sidecar used for console-log inspection |
 | `bun run build` | Build SpaceDO and the Vite application |
 | `bun run typecheck` | Run TypeScript type checking |
-| `bun run lint` | Run ESLint |
+| `bun run lint` | Run Oxlint through Vite+ |
 | `bun run test` | Run the test suite |
 | `bun run test:watch` | Run tests in watch mode |
 | `bun run deploy` | Build, migrate, and deploy using `.prod.vars` |
