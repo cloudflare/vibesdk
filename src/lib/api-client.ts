@@ -392,7 +392,7 @@ class ApiClient {
                         !isRetry
                     ) {
                         this.csrfTokenInfo = null;
-                        return this.requestRaw(endpoint, options, true, noToast);
+                        return await this.requestRaw(endpoint, options, true, noToast);
                     }
                     if (!noToast) {
                         toast.error(errorData.message);

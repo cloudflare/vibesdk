@@ -79,7 +79,7 @@ export class UserSecretsController extends BaseController {
 
 		try {
 			const stub = this.getVaultStub(env, userId);
-			return stub.fetch(request);
+			return await stub.fetch(request);
 		} catch (error) {
 			this.logger.error('Failed to establish vault WebSocket connection:', error);
 			const { 0: client, 1: server } = new WebSocketPair();
