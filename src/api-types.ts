@@ -2,8 +2,7 @@
  * Centralized API types - imports and re-exports types from worker
  * This file serves as the single source of truth for frontend-worker API communication
  */
-import { SessionResponse } from 'worker/types/auth-types';
-import { AuthUser } from './api-types';
+import { AuthUser, SessionResponse } from 'worker/types/auth-types';
 
 export type { SecretTemplate } from 'worker/types/secretsTemplates';
 
