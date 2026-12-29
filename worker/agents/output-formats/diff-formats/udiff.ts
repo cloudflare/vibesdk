@@ -14,11 +14,7 @@ function hunkToBeforeAfter(hunk: string[]): {
 	const after: string[] = [];
 
 	for (const line of hunk) {
-		if (
-			line.startsWith('---') ||
-			line.startsWith('+++') ||
-			line.startsWith('@@')
-		) {
+		if (line.startsWith('@@')) {
 			continue;
 		}
 
@@ -96,7 +92,7 @@ function breakIntoSubHunks(hunk: string[], maxContextLines: number = 3): string[
 	for (let i = 0; i < hunk.length; i++) {
 		const line = hunk[i];
 		
-		if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) {
+		if (line.startsWith('@@')) {
 			continue;
 		}
 		
@@ -760,11 +756,14 @@ export function applyDiff(
 		
 		// Handle @@ ... @@ format (ignore line numbers)
 		// Only match @@ at line start (hunk headers), not in content
-		const cleanedDiff = diffContent.replace(/^@@ .*? @@/gm, '@@ ... @@');
+		const cleanedDiff = diffContent
+			.replace(/^@@ .*? @@/gm, '@@ ... @@')
+			// inside a hunk '--- x' can also be a removed '-- x' line, so drop file headers here
+			.replace(/^--- .*\n\+\+\+ .*\n(?=@@)/gm, '');
 		
 		// Enhanced hunk parsing with validation
 		const hunksRaw = cleanedDiff.match(/(?:^|\n)@@[^\n]*(?:\n(?!@@)[^\n]*)*(?=\n@@|$)/g) || 
-						 [cleanedDiff]; // Fallback to single hunk if no matches
+						 [cleanedDiff.replace(/^--- .*\n\+\+\+ .*\n?/m, '')]; // Fallback to single hunk if no matches
 		
 		if (hunksRaw.length > PRODUCTION_LIMITS.MAX_HUNKS) {
 			throw new Error(`Too many hunks: ${hunksRaw.length} exceeds ${PRODUCTION_LIMITS.MAX_HUNKS} limit`);

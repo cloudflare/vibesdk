@@ -368,4 +368,14 @@ stays the same`;
     const expected = `line1\nconst price = "$$5";\nline3`;
     expect(applyUnifiedDiff(original, diff)).toBe(expected);
   });
+
+  it.each([
+    ['an added ++i', 'loop {\n}', '@@ -1,2 +1,3 @@\n loop {\n+++i;\n }', 'loop {\n++i;\n}'],
+    ['a removed --i', 'a();\n--i;\nb();', '@@ -1,3 +1,2 @@\n a();\n---i;\n b();', 'a();\nb();'],
+    ['a changed SQL comment', '-- old\nSELECT 1;', '--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old\n+-- new\n SELECT 1;', '-- new\nSELECT 1;'],
+    ['a file header without hunks', 'a\nb', '--- a/f\n+++ b/f\n a\n-b\n+c', 'a\nc'],
+    ['a file header between hunks', 'a\nb\nc', '@@ ... @@\n-a\n+x\n--- a/f\n+++ b/f\n@@ ... @@\n-c\n+z', 'x\nb\nz'],
+  ])('tells file headers from changed lines: %s', (_name, original, diff, expected) => {
+    expect(applyUnifiedDiff(original, diff)).toBe(expected);
+  });
 });
