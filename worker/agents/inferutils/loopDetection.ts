@@ -76,10 +76,8 @@ export class LoopDetector {
 		// Helper: Compute hash of a substring
 		const computeHash = (str: string, start: number, len: number): number => {
 			let hash = 0;
-			let pow = 1;
 			for (let i = 0; i < len; i++) {
-				hash = (hash + (str.charCodeAt(start + i) * pow) % MOD) % MOD;
-				pow = (pow * BASE) % MOD;
+				hash = (hash * BASE + str.charCodeAt(start + i)) % MOD;
 			}
 			return hash;
 		};
@@ -108,18 +106,15 @@ export class LoopDetector {
 				basePow = (basePow * BASE) % MOD;
 			}
 
-			const invBase = this.modInverse(BASE, MOD);
-
 			let currentHash = computeHash(recentText, 0, probeLen);
 			hashMap.set(currentHash, 0);
 
 			for (let i = 1; i <= textLength - probeLen; i++) {
 				// Rolling hash update
 				const oldChar = recentText.charCodeAt(i - 1);
-				currentHash = (currentHash - oldChar + MOD) % MOD;
-				currentHash = (currentHash * invBase) % MOD;
+				currentHash = (currentHash - (oldChar * basePow) % MOD + MOD) % MOD;
 				const newChar = recentText.charCodeAt(i + probeLen - 1);
-				currentHash = (currentHash + (newChar * basePow) % MOD) % MOD;
+				currentHash = (currentHash * BASE + newChar) % MOD;
 
 				if (hashMap.has(currentHash)) {
 					const prevPos = hashMap.get(currentHash)!;
@@ -166,32 +161,6 @@ export class LoopDetector {
 		}
 
 		return false;
-	}
-
-	/**
-	 * Modular multiplicative inverse via extended Euclidean algorithm.
-	 */
-	private modInverse(a: number, m: number): number {
-		// Extended Euclidean algorithm
-		const m0 = m;
-		let x0 = 0;
-		let x1 = 1;
-
-		if (m === 1) return 0;
-
-		while (a > 1) {
-			const q = Math.floor(a / m);
-			let t = m;
-			m = a % m;
-			a = t;
-			t = x0;
-			x0 = x1 - q * x0;
-			x1 = t;
-		}
-
-		if (x1 < 0) x1 += m0;
-
-		return x1;
 	}
 
 	/**
