@@ -235,11 +235,6 @@ export default defineConfig({
 				rules: { 'typescript/no-floating-promises': 'off' },
 			},
 			{
-				// False positive: the `sql` field is only used as a template tag.
-				files: ['worker/agents/git/fs-adapter.ts'],
-				rules: { 'eslint/no-unused-private-class-members': 'off' },
-			},
-			{
 				// These files intentionally export hooks, objects or variants next
 				// to components.
 				files: [
