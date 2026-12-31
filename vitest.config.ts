@@ -31,6 +31,10 @@ export default defineConfig({
   },
   test: {
     globals: true,
+    // The Cloudflare plugin drops the source maps of modules that Vitest reads
+    // from its file cache. Failures then point at the wrong line, and reading
+    // `error.stack` is slow enough for the fuzz tests to time out.
+    fsModuleCache: false,
     include: ['**/*.{test,spec}.{js,ts,jsx,tsx}'],
     exclude: [
       '**/node_modules/**',
