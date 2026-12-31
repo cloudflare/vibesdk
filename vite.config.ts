@@ -130,6 +130,11 @@ export default defineConfig({
 	// Clear cache more aggressively
 	cacheDir: 'node_modules/.vite',
 
+	check: {
+		// The repo has no enforced formatter.
+		fmt: false,
+	},
+
 	lint: {
 		extends: [cloudflareLint],
 		env: cloudflareLint.env,
@@ -143,7 +148,9 @@ export default defineConfig({
 		],
 		options: {
 			...cloudflareLint.options,
-			// `bun run typecheck` checks types with the project's own TypeScript.
+			// `bun run check` runs `tsc` after lint. It covers `shared`, the vendored
+			// viewer and the config, and checks shared files as both browser and
+			// Worker code.
 			typeCheck: false,
 		},
 		rules: {

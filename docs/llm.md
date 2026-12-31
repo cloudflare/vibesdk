@@ -44,8 +44,7 @@ SpaceDO is the workspace and file layer. For Artifacts-backed spaces, Cloudflare
 bun install
 bun run setup
 bun run dev
-bun run typecheck
-bun run lint
+bun run check
 bun run test
 bun run build
 ```
