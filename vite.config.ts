@@ -130,6 +130,19 @@ export default defineConfig({
 	// Clear cache more aggressively
 	cacheDir: 'node_modules/.vite',
 
+	run: {
+		tasks: {
+			// `bun run build` runs this.
+			'build:app': {
+				command: 'vp build',
+				dependsOn: ['@space-do/space#build'],
+				// The deploy script builds with variables that a cached task
+				// would not get.
+				cache: false,
+			},
+		},
+	},
+
 	check: {
 		// The repo has no enforced formatter.
 		fmt: false,

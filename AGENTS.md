@@ -8,7 +8,7 @@
 
 ## Verification
 - Root checks: `bun run check` (lint, then types), `bun run test`, `bun run build`.
-- `bun run build` builds `space` and the Vite/Worker bundle; it does not typecheck. Run `bun run typecheck` separately.
+- `bun run build` builds `space` and the Vite/Worker bundle; it does not typecheck. Run `bun run typecheck` separately. The order is in `run.tasks` in `vite.config.ts`. `bun run dev` builds `space` first too.
 - The root app, tests and lint use Vite+ (`vp`). Lint rules are in the `lint` block of `vite.config.ts`; test settings are in `vitest.config.ts`. `space` still builds with esbuild.
 - Focus a root test with `bunx vp test run path/to/file.test.ts`; test execution uses the Workers pool and `wrangler.test.jsonc`.
 - The root Vitest suite excludes all `sdk/test/**` and `container/monitor-cli.test.ts`. SDK tests use Bun: `bun run --cwd sdk test`.
