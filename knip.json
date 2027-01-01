@@ -30,8 +30,7 @@
       "ignoreBinaries": [
         "wrangler",
         "drizzle-kit",
-        "tsx",
-        "vitest"
+        "tsx"
       ]
     }
   },
@@ -60,15 +59,8 @@
   "vite": {
     "config": ["vite.config.ts"]
   },
-  "eslint": {
-    "config": ["eslint.config.js"]
-  },
   "vitest": {
     "config": ["vitest.config.ts"],
     "entry": ["**/*.{test,spec}.{js,jsx,ts,tsx}"]
-  },
-  "jest": {
-    "config": ["jest.config.{js,ts,mjs,cjs,json}"],
-    "entry": ["**/__tests__/**", "**/*.{test,spec}.{js,jsx,ts,tsx}"]
   }
 }

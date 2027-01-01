@@ -340,7 +340,7 @@ export class CodingAgentController extends BaseController {
                 const agentInstance = await getAgentStub(env, agentId);
 
                 // Let the agent handle the WebSocket connection directly
-                return agentInstance.fetch(request);
+                return await agentInstance.fetch(request);
             } catch (error) {
                 this.logger.error(`Failed to get agent instance with ID ${agentId}:`, error);
                 // Return an appropriate WebSocket error response

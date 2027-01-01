@@ -42,6 +42,7 @@ function makeErrno(message: string, code: string, errno: number, path: string): 
 // ============================================================================
 
 export class SqliteFS {
+	// oxlint-disable-next-line no-unused-private-class-members -- False positive: `sql` is only used as a template tag.
 	private sql!: SqlExecutor;
 	public promises!: this;
 

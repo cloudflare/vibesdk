@@ -805,7 +805,7 @@ export class SandboxSdkClient extends BaseSandboxService {
             // Stream process logs to extract the preview URL
             const logStream = await this.getSandbox().streamProcessLogs(process.id);
             
-            return new Promise<string>((resolve, reject) => {
+            return await new Promise<string>((resolve, reject) => {
                 const timeout = setTimeout(() => {
                     // reject(new Error('Timeout waiting for cloudflared tunnel URL'));
                     this.logger.warn('Timeout waiting for cloudflared tunnel URL');

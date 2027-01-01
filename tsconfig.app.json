@@ -6,7 +6,7 @@
 		"lib": ["ES2022", "DOM", "DOM.Iterable"],
 		"module": "ESNext",
 		"skipLibCheck": true,
-		// "types": ["./worker-configuration.d.ts", "vite/client", "jest"],
+		// "types": ["./worker-configuration.d.ts", "vite/client"],
 
 		/* Bundler mode */
 		"moduleResolution": "bundler",

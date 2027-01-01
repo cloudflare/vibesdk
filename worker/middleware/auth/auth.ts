@@ -19,7 +19,7 @@ export async function validateToken(
     try {
         // Use AuthService for token validation and user retrieval
         const authService = new AuthService(env);
-        return authService.validateTokenAndGetUser(token, env);
+        return await authService.validateTokenAndGetUser(token, env);
     } catch (error) {
         logger.error('Token validation error', error);
         return null;

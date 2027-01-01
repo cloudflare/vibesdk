@@ -44,8 +44,7 @@ SpaceDO is the workspace and file layer. For Artifacts-backed spaces, Cloudflare
 bun install
 bun run setup
 bun run dev
-bun run typecheck
-bun run lint
+bun run check
 bun run test
 bun run build
 ```
@@ -116,7 +115,7 @@ Use `bun run dev:browser` for local browser-console inspection and `bun run depl
 ### **Running Locally**
 
 **Prerequisites:**
-- Node.js 22+
+- Node.js 22.18+, 24.11+, or 26+
 - Cloudflare account (for D1, Durable Objects)
 - API keys: OpenAI, Anthropic, Google AI Studio
 
@@ -574,12 +573,12 @@ const delay = Math.min(Math.pow(2, attempt) * 1000, 30000);
 └── 📁 Config Files (Root)
     ├── package.json                          # Dependencies
     ├── tsconfig.json                         # TypeScript config
-    ├── vite.config.ts                        # Vite config
+    ├── vite.config.ts                        # Vite+ config (build and lint)
+    ├── vitest.config.ts                      # Test config
     ├── wrangler.jsonc                        # Cloudflare Workers config
     ├── drizzle.config.local.ts               # Local DB config
     ├── drizzle.config.remote.ts              # Production DB config
     ├── components.json                       # shadcn/ui config
-    ├── eslint.config.js                      # ESLint config
     ├── .editorconfig                         # Editor config
     └── .dev.vars                             # Local environment variables
 ```

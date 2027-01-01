@@ -698,7 +698,7 @@ export class PhasicCodingBehavior extends BaseCodingBehavior<PhasicState> implem
             this.logger.info("Applying fast smart code fixes");
             // Get static analysis and do deterministic fixes
             const staticAnalysis = await this.runStaticAnalysisCode();
-            if (staticAnalysis.typecheck.issues.length + staticAnalysis.lint.issues.length == 0) {
+            if (staticAnalysis.typecheck.issues.length + staticAnalysis.lint.issues.length === 0) {
                 this.logger.info("No issues found, skipping fast smart code fixes");
                 return;
             }

@@ -683,7 +683,7 @@ export abstract class BaseCodingBehavior<TState extends BaseProjectState>
         try {
             // Get static analysis and do deterministic fixes
             const staticAnalysis = await this.runStaticAnalysisCode();
-            if (staticAnalysis.typecheck.issues.length == 0) {
+            if (staticAnalysis.typecheck.issues.length === 0) {
                 this.logger.info("No typecheck issues found, skipping deterministic fixes");
                 return staticAnalysis;  // So that static analysis is not repeated again
             }
